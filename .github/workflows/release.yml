@@ -28,7 +28,7 @@ jobs:
       RUSTFLAGS: -C target-feature=+crt-static
       GH_TOKEN: ${{ github.token }}
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v5
       - run: |
           rustup toolchain install stable --profile minimal --no-self-update
           rustup default stable
@@ -68,13 +68,13 @@ jobs:
       GH_TOKEN: ${{ github.token }}
       HEXA_OUT: ${{ github.workspace }}/pictures
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v5
       - run: |
           rustup toolchain install stable --profile minimal --no-self-update
           rustup default stable
           sudo apt-get update -q
           sudo apt-get install -qy libfontconfig1-dev libfreetype-dev xvfb x11-apps imagemagick xdotool mesa-vulkan-drivers \
-            fonts-crosextra-carlito fonts-crosextra-caladea fonts-liberation fonts-noto-core fonts-noto-cjk fonts-dejavu-core
+            fonts-crosextra-carlito fonts-crosextra-caladea fonts-liberation fonts-noto-core fonts-noto-cjk fonts-noto-color-emoji fonts-dejavu-core
           mkdir pictures
       - run: cargo build --release --locked
       - run: cargo test --release --locked
@@ -114,7 +114,7 @@ jobs:
       HEXA_OUT: ${{ github.workspace }}/pictures
       MACOSX_DEPLOYMENT_TARGET: "12.0"
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v5
       - run: |
           rustup toolchain install stable --profile minimal --no-self-update
           rustup default stable

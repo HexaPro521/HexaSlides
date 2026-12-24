@@ -245,7 +245,8 @@ impl Renderer {
     /// Splits a font name into the family and weight the engines know it by.
     fn family<'a>(&self, name: &'a str) -> (&'a str, i32) {
         let split = WEIGHTS.iter().find_map(|(s, w)| Some((name.strip_suffix(s)?, *w)));
-        split.filter(|(f, _)| self.families.contains(*f)).unwrap_or((name, 400))
+        // A missing font keeps its weight, so that its replacement gets it.
+        split.filter(|(f, _)| self.families.contains(*f) || !self.families.contains(name)).unwrap_or((name, 400))
     }
 
     // ---------- targets ----------
