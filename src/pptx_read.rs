@@ -882,33 +882,65 @@ fn read_transition(root: N) -> Transition {
             "pull" => TransKind::Uncover,
             "split" => TransKind::Split,
             "zoom" => TransKind::Zoom,
+            "morph" => TransKind::Morph,
+            "circle" | "diamond" | "plus" => TransKind::Circle,
+            "wheel" | "wedge" | "wheelReverse" => TransKind::Clock,
+            "blinds" => TransKind::Blinds,
+            "checker" => TransKind::Checker,
+            "dissolve" => TransKind::Dissolve,
+            "flip" => TransKind::Flip,
             _ => TransKind::Fade,
         };
         t.dir = match attr(k, "dir").unwrap_or("l") {
             "r" => Dir::Left,
             "d" => Dir::Up,
             "u" => Dir::Down,
+            "horz" if t.kind == TransKind::Blinds => Dir::Down,
             _ => Dir::Right,
         };
     }
     t
 }
 
-fn read_anims(root: N, ids: &HashMap<String, Vec<Id>>) -> Vec<Anim> {
+fn read_anims(root: N, ids: &HashMap<String, Vec<Id>>, page: (f32, f32)) -> Vec<Anim> {
     let mut out: Vec<Anim> = vec![];
     let Some(t) = deep(root, "timing").next() else { return out };
     for c in deep(t, "cTn").filter(|c| attr(*c, "presetClass").is_some()) {
         let class = attr(c, "presetClass").unwrap_or("");
         let id = numb(c, "presetID").unwrap_or(0.0) as u32;
-        let known = PRESETS.iter().find(|p| p.1 == id).map(|p| p.0);
-        let effect = match (class, known) {
-            ("emph", Some(e @ (Effect::Pulse | Effect::Spin))) => e,
-            ("entr" | "exit", Some(Effect::Pulse | Effect::Spin) | None) => Effect::Fade,
-            ("entr" | "exit", Some(e)) => e,
+        let known = |class| PRESETS.iter().find(|p| p.1 == id && p.0.class() == class).map(|p| p.0);
+        let mut by = (0.0, 0.0);
+        let effect = match (class, id) {
+            ("entr" | "exit", 47) => Effect::Rise,
+            ("entr" | "exit", 53) => Effect::Zoom,
+            ("entr" | "exit", 55) => Effect::Stretch,
+            // What we don't have becomes a fade.
+            ("entr" | "exit", _) => known(Class::Show).unwrap_or(Effect::Fade),
+            ("emph", _) => match known(Class::Emphasis) {
+                Some(e) => e,
+                None => continue,
+            },
+            ("path", _) => {
+                let Some(p) = deep(c, "animMotion").find_map(|m| attr(m, "path")) else { continue };
+                let (closed, to) = read_path(p);
+                by = (to.0 * page.0, to.1 * page.1);
+                if closed { Effect::Circle } else { Effect::Move }
+            }
             _ => continue,
         };
+        let amount = match effect {
+            Effect::Grow => deep(c, "by").find_map(|b| numb(b, "x")).map_or(1.5, |v| v / 100000.0).clamp(0.1, 4.0),
+            Effect::Dim => deep(c, "strVal").find_map(|v| attr(v, "val")?.parse().ok()).unwrap_or(0.5f32).clamp(0.0, 1.0),
+            _ => 1.0,
+        };
+        let repeat = match attr(c, "repeatCount") {
+            Some("indefinite") => 100,
+            _ => numb(c, "repeatCount").map_or(1, |v| (v / 1000.0).round().clamp(1.0, 100.0) as u32),
+        };
         let sub = numb(c, "presetSubtype").unwrap_or(0.0) as u32;
-        let dur = deep(c, "cTn").filter_map(|k| Some(numb(k, "dur")? * if flag(attr(k, "autoRev")) { 2.0 } else { 1.0 })).fold(0.0f32, f32::max) / 1000.0;
+        // The parts of an effect may start one after the other.
+        let start = |k| path(k, &["stCondLst", "cond"]).and_then(|d| numb(d, "delay")).unwrap_or(0.0);
+        let dur = deep(c, "cTn").filter_map(|k| Some(start(k) + numb(k, "dur")? * if flag(attr(k, "autoRev")) { 2.0 } else { 1.0 })).fold(0.0f32, f32::max) / 1000.0;
         let delay = path(c, &["stCondLst", "cond"]).and_then(|d| numb(d, "delay")).unwrap_or(0.0) / 1000.0;
         let trigger = match attr(c, "nodeType") {
             Some("withEffect") => Trigger::With,
@@ -916,16 +948,27 @@ fn read_anims(root: N, ids: &HashMap<String, Vec<Id>>) -> Vec<Anim> {
             _ => Trigger::Click,
         };
         let Some(targets) = deep(c, "spTgt").find_map(|s| ids.get(attr(s, "spid")?)) else { continue };
-        for (i, target) in targets.iter().enumerate() {
-            // Paragraph-by-paragraph builds become one effect for the whole box.
-            if out.iter().any(|a| a.target == *target && a.effect == effect && a.exit == (class == "exit")) {
+        // Single lines of a text; what is left of the shape, or parts of a chart, count as the whole.
+        let lines = deep(c, "pRg").next().and_then(|r| Some((numb(r, "st")? as usize, numb(r, "end")? as usize)));
+        let paras: Vec<Option<usize>> = match lines {
+            Some((st, end)) if targets.len() == 1 => (st..=end.min(st + 200)).map(Some).collect(),
+            _ => vec![None],
+        };
+        for (i, (target, para)) in targets.iter().flat_map(|t| paras.iter().map(move |p| (t, *p))).enumerate() {
+            // Charts and groups that are built bit by bit become one effect for all of it.
+            let same = |a: &Anim| (a.target, a.para, a.effect, a.exit) == (*target, para, effect, class == "exit");
+            if effect.class() == Class::Show && out.iter().rev().find(|a| a.target == *target && a.para == para && a.effect.class() == Class::Show).is_some_and(same) {
                 continue;
             }
             out.push(Anim {
                 target: *target,
+                para,
+                repeat,
+                amount,
+                by,
                 effect,
                 exit: class == "exit",
-                dir: SUBTYPES.iter().position(|s| *s == sub).map_or(Dir::Down, |i| [Dir::Left, Dir::Right, Dir::Up, Dir::Down][i]),
+                dir: if effect == Effect::Rise { if id == 47 { Dir::Up } else { Dir::Down } } else if effect.dirs().is_empty() { Dir::Left } else { SUBTYPES.iter().position(|s| *s == sub).map_or(Dir::Down, |i| [Dir::Left, Dir::Right, Dir::Up, Dir::Down][i]) },
                 trigger: if i == 0 { trigger } else { Trigger::With },
                 dur: dur.max(0.05),
                 delay,
@@ -933,6 +976,44 @@ fn read_anims(root: N, ids: &HashMap<String, Vec<Id>>) -> Vec<Anim> {
         }
     }
     out
+}
+
+/// Where a motion path leads, in parts of the slide: its end or, if it comes back, its farthest point.
+fn read_path(p: &str) -> (bool, (f32, f32)) {
+    let mut points: Vec<(f32, f32)> = vec![];
+    let mut closed = false;
+    let mut start = 0;
+    let mut nums: Vec<f32> = vec![];
+    let (mut relative, mut each) = (false, 2);
+    let mut take = |nums: &mut Vec<f32>, relative: bool, each: usize, start: usize| {
+        for c in nums.chunks_exact(each).map(|c| &c[each - 2..]) {
+            let o = if relative { points.get(start.wrapping_sub(1)).copied().unwrap_or_default() } else { (0.0, 0.0) };
+            points.push((c[0] + o.0, c[1] + o.1));
+        }
+        nums.clear();
+        points.len()
+    };
+    // Numbers may follow a letter without a space.
+    let spaced: String = p.chars().flat_map(|c| if c.is_ascii_alphabetic() && !matches!(c, 'e') || c == ',' { vec![' ', if c == ',' { ' ' } else { c }, ' '] } else { vec![c] }).collect();
+    for w in spaced.split_whitespace() {
+        if let Ok(v) = w.parse::<f32>() {
+            nums.push(v);
+            continue;
+        }
+        start = take(&mut nums, relative, each, start);
+        relative = w.chars().all(|c| c.is_ascii_lowercase());
+        closed |= matches!(w, "Z" | "z");
+        // Of a curve only its end lies on the path for sure.
+        each = if matches!(w, "C" | "c") { 6 } else { 2 };
+    }
+    take(&mut nums, relative, each, start);
+    let first = points.first().copied().unwrap_or_default();
+    let from = |p: &(f32, f32)| (p.0 - first.0, p.1 - first.1);
+    let size = |p: &(f32, f32)| p.0.hypot(p.1);
+    let end = points.last().map(from).unwrap_or_default();
+    let far = points.iter().map(from).max_by(|a, b| size(a).total_cmp(&size(b))).unwrap_or_default();
+    closed |= size(&far) > 0.0 && size(&end) < size(&far) * 0.02;
+    (closed, if closed { far } else { end })
 }
 
 fn read_theme(x: N, map: Option<N>) -> (Theme, [u8; 4], Vec<f32>) {
@@ -1056,7 +1137,7 @@ pub fn read(bytes: &[u8]) -> Res<Document> {
             break;
         }
         slide.transition = read_transition(sld);
-        slide.anims = read_anims(sld, &ids);
+        slide.anims = read_anims(sld, &ids, (media.doc.width, media.doc.height));
         if let Some(n) = node(part.by_kind("/notesSlide")) {
             let body = deep(n, "sp").find(|s| deep(*s, "ph").any(|p| attr(p, "type") == Some("body")));
             slide.notes = body

@@ -140,6 +140,7 @@ pub struct App {
     zoom: Option<f32>,
     pan: egui::Vec2,
     canvas: canvas::Cache,
+    preview: Option<canvas::Preview>,
     thumbs: HashMap<Id, Thumb>,
     scroll_to_cur: bool,
     pen: Stroke,
@@ -217,6 +218,7 @@ impl App {
             zoom: None,
             pan: egui::Vec2::ZERO,
             canvas: canvas::Cache::default(),
+            preview: None,
             thumbs: HashMap::new(),
             scroll_to_cur: false,
             pen: Stroke { color: Some(Color::theme(ACCENT + 3)), width: 3.0, ..Default::default() },
@@ -310,7 +312,7 @@ impl App {
         }
         for i in 0..self.doc.slides.len() {
             let s = &self.doc.slides[i];
-            if s.anims.iter().any(|a| s.el(a.target).is_none()) {
+            if s.anims.iter().any(|a| !s.has_target(a)) {
                 self.doc.slide_mut(i).prune();
             }
         }

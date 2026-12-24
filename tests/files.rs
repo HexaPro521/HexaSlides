@@ -137,3 +137,54 @@ fn draws_the_expected_pixels() {
     let mix = at(600, 150);
     assert!((126..=129).contains(&mix[0]) && (126..=129).contains(&mix[2]), "{mix:?}");
 }
+
+#[test]
+fn keeps_motion() {
+    let d = common::moving();
+    let bytes = hexaslides::pptx_write::write(&d).unwrap();
+    std::fs::write(out("moving.pptx"), &bytes).unwrap();
+    let r = hexaslides::pptx_read::read(&bytes).unwrap();
+    assert_eq!(d.slides.len(), r.slides.len());
+    for (a, b) in d.slides.iter().zip(&r.slides) {
+        assert_eq!((a.transition.kind, a.transition.dir, a.transition.dur), (b.transition.kind, b.transition.dir, b.transition.dur));
+        assert_eq!(a.anims.len(), b.anims.len());
+        for (p, q) in a.anims.iter().zip(&b.anims) {
+            let at = |s: &Slide, a: &Anim| s.elements.iter().position(|e| e.id == a.target);
+            assert_eq!(at(a, p), at(b, q));
+            assert_eq!((p.effect, p.exit, p.para, p.dir, p.trigger, p.repeat, p.delay), (q.effect, q.exit, q.para, q.dir, q.trigger, q.repeat, q.delay));
+            assert!((p.amount - q.amount).abs() < 0.01 && (p.by.0 - q.by.0).abs() < 0.1 && (p.by.1 - q.by.1).abs() < 0.1, "{p:?} {q:?}");
+            assert!(p.effect == Effect::Appear || (p.dur - q.dur).abs() < 0.01, "{p:?} {q:?}");
+        }
+    }
+}
+
+/// Files from before the newer effects still open.
+#[test]
+fn old_animations_open() {
+    let a: Anim = serde_json::from_str(r#"{"target":7,"effect":"Fly","exit":true,"dir":"Up","trigger":"After","dur":0.5,"delay":0.1}"#).unwrap();
+    assert_eq!((a.target, a.effect, a.para, a.repeat), (7, Effect::Fly, None, 1));
+}
+
+/// Animating a paragraph moves that one and leaves the others alone.
+#[test]
+fn paragraphs_move_alone() {
+    let d = common::moving();
+    let mut one = d.clone();
+    let id = d.slides[0].elements.last().unwrap().id;
+    one.slide_mut(0).elements.retain(|e| e.id == id);
+    let mut r = Renderer::new().unwrap();
+    let mut rows = |mods: hexaslides::render::Mods| {
+        let (w, h, px) = r.render_slide(&one, 0, 960, &Opts { mods: Some(&mods), ..Default::default() }).unwrap();
+        (0..h as usize).map(|y| (0..w as usize).filter(|x| px[(y * w as usize + x) * 4] < 128).count()).collect::<Vec<_>>()
+    };
+    let hide = |p| ((id, Some(p)), hexaslides::render::ElMod { alpha: 0.0, ..Default::default() });
+    let still = |p| ((id, Some(p)), hexaslides::render::ElMod { ..Default::default() });
+    let full = rows(Default::default());
+    let ink = |v: &[usize]| v.iter().sum::<usize>();
+    assert!(ink(&full) > 300);
+    // Drawing them one by one gives the same picture.
+    assert_eq!(full, rows((0..3).map(still).collect()));
+    assert_eq!(ink(&rows((0..3).map(hide).collect())), 0);
+    let parts: usize = (0..3).map(|p| ink(&rows((0..3).filter(|q| *q != p).map(hide).collect()))).sum();
+    assert_eq!(parts, ink(&full));
+}

@@ -7,6 +7,7 @@ pub mod export;
 pub mod geom;
 pub mod layouts;
 pub mod model;
+pub mod motion;
 pub mod pptx_read;
 pub mod pptx_write;
 pub mod render;

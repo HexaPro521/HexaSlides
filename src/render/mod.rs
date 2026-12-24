@@ -116,21 +116,34 @@ pub struct ElMod {
     pub dx: f32,
     pub dy: f32,
     pub scale: f32,
+    /// Width, on top of `scale`.
+    pub wide: f32,
     pub rot: f32,
     /// Visible part of the element, as fractions: left, top, right, bottom.
     pub clip: Option<[f32; 4]>,
 }
 impl Default for ElMod {
     fn default() -> Self {
-        Self { alpha: 1.0, dx: 0.0, dy: 0.0, scale: 1.0, rot: 0.0, clip: None }
+        Self { alpha: 1.0, dx: 0.0, dy: 0.0, scale: 1.0, wide: 1.0, rot: 0.0, clip: None }
     }
+}
+
+/// Changes to elements, or to single paragraphs of them.
+pub type Mods = HashMap<(Id, Option<usize>), ElMod>;
+
+/// What to draw of an element.
+#[derive(Clone, Copy)]
+enum Part<'a> {
+    /// Everything but these paragraphs.
+    Without(&'a [(usize, ElMod)]),
+    Paragraph(usize),
 }
 
 #[derive(Default)]
 pub struct Opts<'a> {
     /// Show hints in empty placeholders (editor only).
     pub prompts: bool,
-    pub mods: Option<&'a HashMap<Id, ElMod>>,
+    pub mods: Option<&'a Mods>,
     /// Text being edited: drawn literally, without its hint.
     pub editing: Option<(Id, Option<(usize, usize)>)>,
 }
@@ -294,7 +307,7 @@ impl Renderer {
         self.fill(doc, &page, &Fill::Solid(Color::theme(BG)), doc.width, doc.height)?;
         self.fill(doc, &page, &bg, doc.width, doc.height)?;
         for e in &slide.elements {
-            let m = opts.mods.and_then(|m| m.get(&e.id)).copied().unwrap_or_default();
+            let m = opts.mods.and_then(|m| m.get(&(e.id, None))).copied().unwrap_or_default();
             if m.alpha > 0.0 {
                 self.draw_element(doc, index, e, &base, m, opts)?;
             }
@@ -320,24 +333,57 @@ impl Renderer {
         let (s, c) = (e.rot + m.rot).to_radians().sin_cos();
         let k = m.scale.max(0.001);
         let (cx, cy) = (e.x + hw + m.dx, e.y + hh + m.dy);
+        let wide = k * m.wide.max(0.001);
         // Centre the box on the origin, rotate and scale it, then move it into place.
-        let place = mul(&mat(1.0, 0.0, 0.0, 1.0, -hw, -hh), &mat(c * k, s * k, -s * k, c * k, cx, cy));
+        let place = mul(&mat(1.0, 0.0, 0.0, 1.0, -hw, -hh), &mat(c * wide, s * wide, -s * k, c * k, cx, cy));
         let world = mul(&place, base);
         let alpha = (e.opacity * m.alpha).clamp(0.0, 1.0);
         if alpha <= 0.0 {
             return Ok(());
         }
-        if e.shadow.is_none() && alpha >= 1.0 && m.clip.is_none() {
+        let mut paras: Vec<(usize, ElMod)> = opts.mods.into_iter().flatten().filter_map(|((id, p), m)| Some(((*id == e.id).then_some((*p)?)?, *m))).collect();
+        paras.sort_by_key(|p| p.0);
+        self.draw_part(doc, index, e, &world, alpha, m, Part::Without(&paras), None, opts)?;
+        let Kind::Shape(shape) = &e.kind else { return Ok(()) };
+        if paras.iter().all(|p| p.1.alpha <= 0.0) || shape.geom == Geom::Line {
+            return Ok(());
+        }
+        let laid = self.lay_shape(doc, &with_number(&shape.text, doc.number(index), false), shape, e.w, e.h)?;
+        for (i, pm) in paras {
+            let Some(l) = laid.paras.get(i).filter(|_| pm.alpha > 0.0) else { continue };
+            // A paragraph moves around its own middle.
+            let lines = l.layout.rects(0, *l.offs.last().unwrap());
+            let left = lines.iter().map(|r| l.x + r[0]).fold(if l.marker.is_some() { l.marker_x } else { f32::MAX }, f32::min).min(e.w);
+            let right = lines.iter().map(|r| l.x + r[0] + r[2]).fold(left + 1.0, f32::max);
+            let b = [left, l.y, right, l.y + l.h];
+            let (mx, my) = ((b[0] + b[2]) / 2.0, (b[1] + b[3]) / 2.0);
+            let (s, c) = pm.rot.to_radians().sin_cos();
+            let (k, wide) = (pm.scale.max(0.001), pm.scale.max(0.001) * pm.wide.max(0.001));
+            let d = rotate((pm.dx, pm.dy), -(e.rot + m.rot));
+            let own = mul(&mat(1.0, 0.0, 0.0, 1.0, -mx, -my), &mat(c * wide, s * wide, -s * k, c * k, mx + d.0, my + d.1));
+            self.draw_part(doc, index, e, &mul(&own, &world), alpha * pm.alpha, pm, Part::Paragraph(i), Some(b), opts)?;
+        }
+        Ok(())
+    }
+
+    /// Draws an element, or a paragraph in the box `b` of it, with everything that applies to it as a whole.
+    #[allow(clippy::too_many_arguments)]
+    fn draw_part(&mut self, doc: &Document, index: usize, e: &Element, world: &Mat, alpha: f32, m: ElMod, part: Part, b: Option<[f32; 4]>, opts: &Opts) -> Result<()> {
+        // The text of a filled shape casts no shadow of its own.
+        let shadow = e.shadow.as_ref().filter(|_| b.is_none() || matches!(&e.kind, Kind::Shape(s) if s.fill == Fill::None));
+        let world = *world;
+        if shadow.is_none() && alpha >= 1.0 && m.clip.is_none() {
             self.world = world;
-            return self.draw_content(doc, index, e, opts);
+            return self.draw_content(doc, index, e, part, opts);
         }
         // Shadows, transparency and clipping apply to the element as a whole, so record it first.
         self.g.begin_group(&world)?;
         self.world = Mat::ID;
-        let drawn = self.draw_content(doc, index, e, opts);
+        let drawn = self.draw_content(doc, index, e, part, opts);
         self.world = world;
-        let clip = m.clip.map(|c| [c[0] * e.w, c[1] * e.h, c[2] * e.w, c[3] * e.h]);
-        let shade = e.shadow.as_ref().map(|s| Shade {
+        let b = b.unwrap_or([0.0, 0.0, e.w, e.h]);
+        let clip = m.clip.map(|c| [b[0] + c[0] * (b[2] - b[0]), b[1] + c[1] * (b[3] - b[1]), b[0] + c[2] * (b[2] - b[0]), b[1] + c[3] * (b[3] - b[1])]);
+        let shade = shadow.map(|s| Shade {
             sigma: (s.blur * 0.5).max(0.0),
             color: s.color.resolve(&doc.theme),
             offset: rotate(rotate((s.dist, 0.0), s.angle), -(e.rot + m.rot)),
@@ -346,7 +392,13 @@ impl Renderer {
         drawn
     }
 
-    fn draw_content(&mut self, doc: &Document, index: usize, e: &Element, opts: &Opts) -> Result<()> {
+    fn draw_content(&mut self, doc: &Document, index: usize, e: &Element, part: Part, opts: &Opts) -> Result<()> {
+        if let (Part::Paragraph(i), Kind::Shape(s)) = (part, &e.kind) {
+            self.local(&Mat::ID);
+            let text = with_number(&s.text, doc.number(index), false);
+            let l = self.lay_shape(doc, &text, s, e.w, e.h)?;
+            return self.draw_paras(doc, &text, &l, |n| n == i);
+        }
         let sx = if e.flip_h { -1.0 } else { 1.0 };
         let sy = if e.flip_v { -1.0 } else { 1.0 };
         let flip = mat(sx, 0.0, 0.0, sy, if e.flip_h { e.w } else { 0.0 }, if e.flip_v { e.h } else { 0.0 });
@@ -375,7 +427,8 @@ impl Renderer {
                 if !s.text.is_empty() {
                     let text = with_number(&s.text, doc.number(index), editing);
                     let l = self.lay_shape(doc, &text, s, e.w, e.h)?;
-                    self.draw_text(doc, &text, &l)?;
+                    let Part::Without(gone) = part else { return Ok(()) };
+                    self.draw_paras(doc, &text, &l, |n| gone.iter().all(|g| g.0 != n))?;
                 }
             }
             Kind::Picture(p) => {
@@ -593,7 +646,10 @@ impl Renderer {
     }
 
     fn draw_text(&mut self, doc: &Document, t: &TextBody, laid: &LaidText) -> Result<()> {
-        for (p, l) in t.paras.iter().zip(&laid.paras) {
+        self.draw_paras(doc, t, laid, |_| true)
+    }
+    fn draw_paras(&mut self, doc: &Document, t: &TextBody, laid: &LaidText, which: impl Fn(usize) -> bool) -> Result<()> {
+        for (_, (p, l)) in t.paras.iter().zip(&laid.paras).enumerate().filter(|(i, _)| which(*i)) {
             if let Some(m) = &l.marker {
                 self.g.text(m, l.marker_x, l.y)?;
             }

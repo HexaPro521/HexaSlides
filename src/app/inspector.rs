@@ -24,18 +24,40 @@ pub const EFFECTS: &[(Effect, &str)] = &[
     (Effect::Fly, "Fly"),
     (Effect::Wipe, "Wipe"),
     (Effect::Zoom, "Zoom"),
+    (Effect::Rise, "Rise"),
+    (Effect::Bounce, "Bounce"),
+    (Effect::Turn, "Grow and turn"),
+    (Effect::Stretch, "Stretch"),
+    (Effect::Split, "Split"),
     (Effect::Pulse, "Pulse"),
     (Effect::Spin, "Spin"),
+    (Effect::Grow, "Grow or shrink"),
+    (Effect::Shake, "Shake"),
+    (Effect::Blink, "Blink"),
+    (Effect::Dim, "Dim"),
+    (Effect::Move, "Move along a line"),
+    (Effect::Circle, "Move in a circle"),
 ];
+/// Effects of the same kind, which can replace each other.
+fn effects(class: Class) -> Vec<(Effect, &'static str)> {
+    EFFECTS.iter().filter(|e| e.0.class() == class).copied().collect()
+}
 const TRANSITIONS: &[(TransKind, &str)] = &[
     (TransKind::None, "None"),
     (TransKind::Fade, "Fade"),
+    (TransKind::Morph, "Morph"),
     (TransKind::Push, "Push"),
     (TransKind::Wipe, "Wipe"),
     (TransKind::Cover, "Cover"),
     (TransKind::Uncover, "Uncover"),
     (TransKind::Split, "Split"),
     (TransKind::Zoom, "Zoom"),
+    (TransKind::Circle, "Circle"),
+    (TransKind::Clock, "Clock"),
+    (TransKind::Blinds, "Blinds"),
+    (TransKind::Checker, "Checkerboard"),
+    (TransKind::Dissolve, "Dissolve"),
+    (TransKind::Flip, "Flip"),
 ];
 
 impl App {
@@ -897,7 +919,10 @@ impl App {
         let old = self.slide().transition.clone();
         let mut t = old.clone();
         row(ui, "Effect", |ui| choice(ui, "transition", &mut t.kind, TRANSITIONS));
-        if matches!(t.kind, TransKind::Push | TransKind::Wipe | TransKind::Cover | TransKind::Uncover) {
+        if t.kind == TransKind::Morph {
+            ui.weak("Objects that are on both slides glide to their new place. Duplicate a slide, then move things on the copy.");
+        }
+        if t.kind.has_dir() {
             row(ui, "From", |ui| choice(ui, "transition from", &mut t.dir, DIRS));
         }
         if t.kind != TransKind::None {
@@ -913,7 +938,13 @@ impl App {
             }
         });
         if t != old {
+            if t.kind != old.kind && t.kind == TransKind::Morph && t.dur < 1.0 {
+                t.dur = 1.2;
+            }
             self.slide_mut().transition = t.clone();
+            if (t.kind, t.dir) != (old.kind, old.dir) {
+                self.start_preview(ui.ctx(), Some(vec![]), true);
+            }
         }
         if ui.button("Use on all slides").clicked() {
             for i in 0..self.doc.slides.len() {
@@ -922,36 +953,62 @@ impl App {
         }
         ui.separator();
         heading(ui, "Animations");
+        ui.horizontal(|ui| {
+            if ui.button("Preview here").on_hover_text("Plays the transition and all animations on the slide").clicked() {
+                self.start_preview(ui.ctx(), None, true);
+            }
+            if ui.button("Show this slide").clicked() {
+                self.run(Cmd::PlayHere, ui.ctx());
+            }
+        });
         let has = !self.sel.is_empty();
         ui.add_enabled_ui(has, |ui| {
             ui.menu_button("Add animation", |ui| {
-                for (exit, title) in [(false, "Bring in"), (true, "Take out")] {
-                    ui.weak(title);
-                    for (e, n) in &EFFECTS[..5] {
-                        if ui.button(*n).clicked() {
-                            ui.close();
-                            self.add_anim(*e, exit);
+                egui::ScrollArea::vertical().max_height(ui.ctx().content_rect().height() * 0.7).show(ui, |ui| {
+                    let groups = [(Class::Show, false, "Bring in"), (Class::Emphasis, false, "Draw attention"), (Class::Path, false, "Move"), (Class::Show, true, "Take out")];
+                    for (class, exit, title) in groups {
+                        ui.weak(title);
+                        for (e, n) in effects(class) {
+                            if ui.button(n).clicked() {
+                                ui.close();
+                                self.add_anim(e, exit);
+                                self.preview_last(ui.ctx());
+                            }
                         }
                     }
-                }
-                ui.weak("Draw attention");
-                for (e, n) in &EFFECTS[5..] {
-                    if ui.button(*n).clicked() {
-                        ui.close();
-                        self.add_anim(*e, false);
-                    }
-                }
+                });
             });
         });
         if !has {
             ui.weak("Select an object to animate it.");
         }
+        // Splits an effect on a text into one for each paragraph.
+        let texts: Vec<(usize, Vec<usize>)> = (self.slide().anims.iter().enumerate())
+            .filter(|(_, a)| a.para.is_none() && a.effect.class() == Class::Show && self.sel.contains(&a.target))
+            .filter_map(|(i, a)| {
+                let t = self.el(a.target)?.text(None)?;
+                let full: Vec<usize> = t.paras.iter().enumerate().filter(|p| !p.1.is_empty()).map(|p| p.0).collect();
+                (full.len() > 1).then_some((i, full))
+            })
+            .collect();
+        if !texts.is_empty() && ui.button("Animate line by line").on_hover_text("Each click brings the next line of the text").clicked() {
+            for (i, paras) in texts.into_iter().rev() {
+                let a = self.slide().anims[i].clone();
+                let each = paras.into_iter().enumerate().map(|(n, p)| Anim { para: Some(p), trigger: if n == 0 { a.trigger } else { Trigger::Click }, ..a.clone() });
+                self.slide_mut().anims.splice(i..=i, each);
+            }
+        }
         let old = self.slide().anims.clone();
         let mut anims = old.clone();
-        let (mut gone, mut swap) = (None, None);
+        let (mut gone, mut swap, mut replay) = (None, None, None);
         let mut click = 0;
         for (i, a) in anims.iter_mut().enumerate() {
-            let name = self.el(a.target).map(|e| e.describe()).unwrap_or_default();
+            let mut name = self.el(a.target).map(|e| e.describe()).unwrap_or_default();
+            // Paragraphs are known by their text.
+            let line = a.para.and_then(|p| self.el(a.target)?.text(None)?.paras.get(p).map(|p| p.text()));
+            if let Some(l) = line {
+                name = l.chars().take(30).collect();
+            }
             if a.trigger == Trigger::Click {
                 click += 1;
             }
@@ -968,22 +1025,51 @@ impl App {
                         }
                     });
                     ui.horizontal(|ui| {
-                        choice(ui, "effect", &mut a.effect, EFFECTS);
-                        if !a.emphasis() {
+                        let mut e = a.effect;
+                        if choice(ui, "effect", &mut e, &effects(a.effect.class())) {
+                            a.set_effect(e);
+                            replay = Some(i);
+                        }
+                        if e.class() == Class::Show {
                             choice(ui, "exit", &mut a.exit, &[(false, "In"), (true, "Out")]);
                         }
                     });
                     ui.horizontal(|ui| {
                         choice(ui, "trigger", &mut a.trigger, &[(Trigger::Click, "On click"), (Trigger::With, "With previous"), (Trigger::After, "After previous")]);
-                        if matches!(a.effect, Effect::Fly | Effect::Wipe) {
-                            choice(ui, "from", &mut a.dir, DIRS);
+                        if !a.effect.dirs().is_empty() {
+                            let dirs: Vec<_> = DIRS.iter().filter(|d| a.effect.dirs().contains(&d.0)).copied().collect();
+                            if choice(ui, "from", &mut a.dir, &dirs) {
+                                replay = Some(i);
+                            }
                         }
                     });
+                    if a.effect.class() != Class::Show {
+                        ui.horizontal(|ui| {
+                            match a.effect {
+                                Effect::Grow => {
+                                    ui.label("Size");
+                                    share(ui, &mut a.amount, 0.1..=4.0).named("New size");
+                                }
+                                Effect::Dim => {
+                                    ui.label("Opacity");
+                                    share(ui, &mut a.amount, 0.0..=1.0).named("New opacity");
+                                }
+                                _ => {}
+                            }
+                            ui.add(egui::DragValue::new(&mut a.repeat).range(1..=100).speed(0.05).prefix("Plays ").suffix("×")).named("Times").on_hover_text("How many times it plays");
+                        });
+                    }
+                    if a.effect.class() == Class::Path && on {
+                        ui.weak("Drag the green circle on the slide to where it should go.");
+                    }
                     ui.horizontal(|ui| {
                         if a.effect != Effect::Appear {
                             ui.add(egui::DragValue::new(&mut a.dur).range(0.05..=30.0).speed(0.02).max_decimals(2).suffix(" s")).named("Duration");
                         }
                         ui.add(egui::DragValue::new(&mut a.delay).range(0.0..=60.0).speed(0.02).max_decimals(2).prefix("Delay ").suffix(" s")).named("Delay");
+                        if tool(ui, icon::PLAY, "Play this one", false, true) {
+                            replay = Some(i);
+                        }
                         if tool(ui, icon::UP, "Earlier", false, i > 0) {
                             swap = Some((i, i - 1));
                         }
@@ -997,6 +1083,9 @@ impl App {
                 });
             });
         }
+        if let Some(i) = replay {
+            self.start_preview(ui.ctx(), Some(vec![Anim { trigger: Trigger::With, delay: 0.0, ..anims[i].clone() }]), false);
+        }
         if let Some((a, b)) = swap {
             anims.swap(a, b);
         }
@@ -1006,19 +1095,27 @@ impl App {
         if anims != old {
             self.slide_mut().anims = anims;
         }
-        ui.add_space(6.0);
-        if ui.button("Preview this slide").clicked() {
-            self.run(Cmd::PlayHere, ui.ctx());
-        }
+    }
+
+    /// Plays the animations that were just added to the selection.
+    pub fn preview_last(&mut self, ctx: &egui::Context) {
+        let all = &self.slide().anims;
+        let new = all[all.len().saturating_sub(self.sel.len())..].iter().map(|a| Anim { trigger: Trigger::With, ..a.clone() }).collect();
+        self.start_preview(ctx, Some(new), false);
     }
 
     pub fn add_anim(&mut self, effect: Effect, exit: bool) {
         for (i, target) in self.sel.clone().into_iter().enumerate() {
             let trigger = if i == 0 { Trigger::Click } else { Trigger::With };
-            let a = Anim { target, effect, exit, dir: Dir::Left, trigger, dur: 0.5, delay: 0.0 };
+            let a = Anim { exit, trigger, ..Anim::new(target, effect) };
             self.slide_mut().anims.push(a);
         }
     }
+}
+
+/// A small field for a percentage.
+fn share(ui: &mut Ui, v: &mut f32, range: std::ops::RangeInclusive<f32>) -> egui::Response {
+    ui.add(egui::DragValue::new(v).range(range).speed(0.01).custom_formatter(|v, _| format!("{:.0}%", v * 100.0)).custom_parser(|s| Some(s.trim().trim_end_matches('%').trim().parse::<f64>().ok()? / 100.0)))
 }
 
 /// Reads tab-separated cells: headings in the first row, categories in the first column.

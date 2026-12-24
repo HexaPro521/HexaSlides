@@ -11,6 +11,11 @@ The web version is at https://hexaslides.netlify.app.
 Files are saved as `.hexa` (a zip with `document.json` and media) or `.pptx`.
 Press F1 in the program for keyboard shortcuts.
 
+Objects, or single lines of a text, can come in, leave, draw attention and move along paths; slides
+change with 14 transitions. With Morph, objects that are on both slides glide from one place to
+the other: duplicate a slide and rearrange the copy. Objects are matched by their text, picture or
+shape; names starting with `!!`, given in PowerPoint, count as well.
+
 Known limits: no spell check, no editing of slide masters, EMF/WMF pictures show a
 placeholder, nested groups are flattened to one level.
 
@@ -24,7 +29,7 @@ ones need Debian 12 or newer, and Vulkan or OpenGL ES 3 from the graphics chip o
 no 32-bit programs any more. `vendor/wgpu-hal` is a copy of that library with a one-line fix that 32-bit
 Windows needs.
 
-Source: `model` (document), `render` (drawing; `d2d` uses Direct2D on Windows, `skia` is for the
+Source: `model` (document), `motion` (animations and Morph), `render` (drawing; `d2d` uses Direct2D on Windows, `skia` is for the
 other systems and can be tried on Windows with `--features skia`; `shown` draws in place), `textedit`, `pptx_read`/`pptx_write`,
 `export`, `storage`, and the interface in `app/`.
 

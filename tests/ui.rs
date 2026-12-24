@@ -2,7 +2,7 @@
 mod common;
 use eframe::egui::{self, Event, Key, Modifiers, PointerButton, Pos2, vec2};
 use egui_kittest::{Harness, kittest::Queryable};
-use hexaslides::app::{App, Cmd, Tool};
+use hexaslides::app::{App, Cmd, Tab, Tool};
 use hexaslides::model::*;
 
 type H<'a> = Harness<'a, App>;
@@ -411,4 +411,75 @@ fn looking_changes_nothing() {
             }
         }
     }
+}
+
+/// Plays every effect and transition, taking pictures halfway.
+#[test]
+fn all_motion_plays() {
+    let mut h = app();
+    h.set_size(vec2(640.0, 400.0));
+    h.state_mut().doc = common::moving();
+    h.run_steps(3);
+    key(&mut h, Modifiers::NONE, Key::F5);
+    let n = h.state().doc.slides.len();
+    let mut last = (0, 0);
+    for i in 0..200 {
+        key(&mut h, Modifiers::NONE, Key::Space);
+        h.run_steps(8);
+        let s = h.state().show.as_ref().unwrap();
+        if s.ended {
+            break;
+        }
+        // Every other click only ends what is still running.
+        if (s.cur, s.step) != last {
+            last = (s.cur, s.step);
+            shot(&mut h, &format!("motion-{i:03}"));
+        }
+    }
+    assert_eq!(last.0, n - 1);
+    assert!(h.state().show.as_ref().unwrap().ended);
+}
+
+#[test]
+fn animating_in_the_editor() {
+    let mut h = with(vec![rect(200.0, 200.0), Element::text_box("", TextStyle::default(), 500.0, 100.0, 300.0, 100.0)]);
+    let ids: Vec<Id> = h.state().slide().elements.iter().map(|e| e.id).collect();
+    common::set_text(&mut h.state_mut().slide_mut().elements[1], "One\nTwo\n\nThree");
+    h.state_mut().tab = Tab::Motion;
+    h.state_mut().sel = vec![ids[0]];
+    let ctx = h.ctx.clone();
+    h.state_mut().add_anim(Effect::Move, false);
+    h.state_mut().preview_last(&ctx);
+    h.run_steps(5);
+    assert!(h.state().is_previewing());
+    shot(&mut h, "preview");
+    h.run_steps(90);
+    assert!(!h.state().is_previewing(), "a preview ends by itself");
+    // The path starts in the middle of the shape and goes 200 to the right.
+    drag(&mut h, (450.0, 240.0), (450.0, 400.0));
+    let by = h.state().slide().anims[0].by;
+    assert!(near(by.0, 200.0) && near(by.1, 160.0), "{by:?}");
+    assert!(near(h.state().el(ids[0]).unwrap().x, 200.0));
+    shot(&mut h, "path");
+    key(&mut h, Modifiers::COMMAND, Key::Z);
+    assert_eq!(h.state().slide().anims[0].by, (200.0, 0.0));
+    // Selecting another object keeps the panel.
+    h.state_mut().sel = vec![ids[1]];
+    h.state_mut().add_anim(Effect::Fade, false);
+    h.run_steps(2);
+    h.get_by_label("Animate line by line").click();
+    h.run_steps(3);
+    let paras: Vec<_> = h.state().slide().anims[1..].iter().map(|a| (a.para, a.trigger)).collect();
+    assert_eq!(paras, [0, 1, 3].map(|p| (Some(p), Trigger::Click)));
+    shot(&mut h, "lines");
+    // A paragraph that is deleted takes its animation along.
+    h.state_mut().slide_mut().elements[1].text_mut(None).unwrap().paras.truncate(2);
+    h.run_steps(2);
+    assert_eq!(h.state().slide().anims.len(), 3);
+    h.get_by_label("Preview here").click();
+    h.run_steps(5);
+    assert!(h.state().is_previewing());
+    // A click on the slide goes on with the work.
+    drag(&mut h, (900.0, 500.0), (901.0, 500.0));
+    assert!(!h.state().is_previewing());
 }

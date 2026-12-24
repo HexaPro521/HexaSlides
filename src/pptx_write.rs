@@ -2,6 +2,7 @@
 use crate::geom;
 use crate::layouts::{LAYOUTS, placeholders};
 use crate::model::*;
+use crate::motion;
 use crate::render::{Renderer, cover, footer_items, indent};
 use crate::storage::Res;
 use std::collections::{BTreeMap, HashMap};
@@ -355,7 +356,7 @@ impl Pkg<'_> {
             }
         }
         let mut tree = String::new();
-        let mut spid: HashMap<Id, usize> = HashMap::new();
+        let mut spid: HashMap<Id, (usize, bool)> = HashMap::new();
         let mut next = 2;
         let (mut n, els) = (0, &slide.elements);
         while n < els.len() {
@@ -381,13 +382,13 @@ impl Pkg<'_> {
                     let mut e = e.clone();
                     e.placeholder = None;
                     tree += &self.element(&e, next, &mut rels, slides);
-                    spid.insert(e.id, gid);
+                    spid.insert(e.id, (gid, true));
                     next += 1;
                 }
                 tree += "</p:grpSp>";
             } else {
                 tree += &self.element(&els[n], next, &mut rels, slides);
-                spid.insert(els[n].id, next);
+                spid.insert(els[n].id, (next, false));
                 next += 1;
             }
             n += len;
@@ -416,7 +417,7 @@ impl Pkg<'_> {
         let xml = format!(
             r#"{HEAD}<p:sld {NS}{show}><p:cSld>{bg}<p:spTree>{EMPTY_TREE}{tree}</p:spTree></p:cSld><p:clrMapOvr><a:masterClrMapping/></p:clrMapOvr>{}{}</p:sld>"#,
             transition(&slide.transition),
-            timing(&slide, &spid)
+            timing(&slide, &spid, (self.doc.width, self.doc.height))
         );
         (xml, rels)
     }
@@ -536,19 +537,54 @@ fn transition(t: &Transition) -> String {
         TransKind::Uncover => format!(r#"<p:pull dir="{d}"/>"#),
         TransKind::Split => r#"<p:split orient="vert" dir="out"/>"#.into(),
         TransKind::Zoom => r#"<p:zoom dir="in"/>"#.into(),
+        TransKind::Circle => "<p:circle/>".into(),
+        TransKind::Clock => r#"<p:wheel spokes="1"/>"#.into(),
+        // PowerPoint only knows which way the slats lie.
+        TransKind::Blinds => format!(r#"<p:blinds dir="{}"/>"#, if matches!(t.dir, Dir::Left | Dir::Right) { "vert" } else { "horz" }),
+        TransKind::Checker => r#"<p:checker dir="horz"/>"#.into(),
+        TransKind::Dissolve => "<p:dissolve/>".into(),
+        TransKind::Flip => format!(r#"<p14:flip dir="{}"/>"#, if matches!(t.dir, Dir::Left | Dir::Up) { "r" } else { "l" }),
+        TransKind::Morph => r#"<p159:morph option="byObject"/>"#.into(),
     };
     let ms = (t.dur * 1000.0) as i64;
+    // Older versions fall back to a fade for what they don't know.
+    let plain = if matches!(t.kind, TransKind::Flip | TransKind::Morph) { "<p:fade/>" } else { &body };
+    if t.kind == TransKind::Morph {
+        return format!(
+            r#"<mc:AlternateContent xmlns:mc="http://schemas.openxmlformats.org/markup-compatibility/2006"><mc:Choice xmlns:p159="http://schemas.microsoft.com/office/powerpoint/2015/09/main" Requires="p159"><p:transition spd="slow" xmlns:p14="http://schemas.microsoft.com/office/powerpoint/2010/main" p14:dur="{ms}"{adv}>{body}</p:transition></mc:Choice><mc:Fallback><p:transition spd="slow"{adv}>{plain}</p:transition></mc:Fallback></mc:AlternateContent>"#
+        );
+    }
     format!(
-        r#"<mc:AlternateContent xmlns:mc="http://schemas.openxmlformats.org/markup-compatibility/2006"><mc:Choice xmlns:p14="http://schemas.microsoft.com/office/powerpoint/2010/main" Requires="p14"><p:transition spd="med" p14:dur="{ms}"{adv}>{body}</p:transition></mc:Choice><mc:Fallback><p:transition spd="med"{adv}>{body}</p:transition></mc:Fallback></mc:AlternateContent>"#
+        r#"<mc:AlternateContent xmlns:mc="http://schemas.openxmlformats.org/markup-compatibility/2006"><mc:Choice xmlns:p14="http://schemas.microsoft.com/office/powerpoint/2010/main" Requires="p14"><p:transition spd="med" p14:dur="{ms}"{adv}>{body}</p:transition></mc:Choice><mc:Fallback><p:transition spd="med"{adv}>{plain}</p:transition></mc:Fallback></mc:AlternateContent>"#
     )
 }
 
-pub const PRESETS: [(Effect, u32); 7] =
-    [(Effect::Appear, 1), (Effect::Fade, 10), (Effect::Fly, 2), (Effect::Wipe, 22), (Effect::Zoom, 23), (Effect::Pulse, 26), (Effect::Spin, 8)];
+/// PowerPoint's numbers for the effects; each class counts for itself.
+pub const PRESETS: [(Effect, u32); 18] = [
+    (Effect::Appear, 1),
+    (Effect::Fade, 10),
+    (Effect::Fly, 2),
+    (Effect::Wipe, 22),
+    (Effect::Zoom, 23),
+    (Effect::Rise, 42),
+    (Effect::Bounce, 26),
+    (Effect::Turn, 31),
+    (Effect::Stretch, 17),
+    (Effect::Split, 16),
+    (Effect::Pulse, 26),
+    (Effect::Spin, 8),
+    (Effect::Grow, 6),
+    (Effect::Shake, 32),
+    (Effect::Blink, 35),
+    (Effect::Dim, 9),
+    (Effect::Move, 0),
+    (Effect::Circle, 1),
+];
 /// PowerPoint's subtype numbers for left, right, up and down.
 pub const SUBTYPES: [u32; 4] = [8, 2, 1, 4];
 
-fn timing(slide: &Slide, spid: &HashMap<Id, usize>) -> String {
+/// `spid` has the number of each element's shape, and whether that is a group with others in it.
+fn timing(slide: &Slide, spid: &HashMap<Id, (usize, bool)>, page: (f32, f32)) -> String {
     let steps = slide.steps();
     if steps.iter().all(Vec::is_empty) {
         return String::new();
@@ -559,6 +595,8 @@ fn timing(slide: &Slide, spid: &HashMap<Id, usize>) -> String {
         id
     };
     let mut body = String::new();
+    // Texts that are animated line by line.
+    let mut builds = vec![];
     for (k, step) in steps.iter().enumerate() {
         if step.is_empty() {
             continue;
@@ -577,28 +615,51 @@ fn timing(slide: &Slide, spid: &HashMap<Id, usize>) -> String {
         for (start, members) in groups {
             let _ = write!(body, r#"<p:par><p:cTn id="{}" fill="hold"><p:stCondLst><p:cond delay="{}"/></p:stCondLst><p:childTnLst>"#, next(), ms(start));
             for i in members {
-                if let Some(sp) = spid.get(&slide.anims[i].target) {
-                    effect(&mut body, &slide.anims[i], *sp, &mut next);
+                let a = &slide.anims[i];
+                if let Some((sp, group)) = spid.get(&a.target) {
+                    // Lines of text can't be animated inside a group; the first one stands for all.
+                    if *group && a.para.is_some() && slide.anims[..i].iter().any(|b| b.para.is_some() && (b.target, b.effect, b.exit) == (a.target, a.effect, a.exit)) {
+                        continue;
+                    }
+                    let para = a.para.filter(|_| !group);
+                    if para.is_some() && !builds.contains(sp) {
+                        builds.push(*sp);
+                    }
+                    effect(&mut body, a, *sp, para, page, &mut next);
                 }
             }
             body += "</p:childTnLst></p:cTn></p:par>";
         }
         body += "</p:childTnLst></p:cTn></p:par>";
     }
+    let mut list: String = builds.iter().map(|sp| format!(r#"<p:bldP spid="{sp}" grpId="0" build="p"/>"#)).collect();
+    if !list.is_empty() {
+        list = format!("<p:bldLst>{list}</p:bldLst>");
+    }
     format!(
-        r#"<p:timing><p:tnLst><p:par><p:cTn id="1" dur="indefinite" restart="never" nodeType="tmRoot"><p:childTnLst><p:seq concurrent="1" nextAc="seek"><p:cTn id="2" dur="indefinite" nodeType="mainSeq"><p:childTnLst>{body}</p:childTnLst></p:cTn><p:prevCondLst><p:cond evt="onPrev" delay="0"><p:tgtEl><p:sldTgt/></p:tgtEl></p:cond></p:prevCondLst><p:nextCondLst><p:cond evt="onNext" delay="0"><p:tgtEl><p:sldTgt/></p:tgtEl></p:cond></p:nextCondLst></p:seq></p:childTnLst></p:cTn></p:par></p:tnLst></p:timing>"#
+        r#"<p:timing><p:tnLst><p:par><p:cTn id="1" dur="indefinite" restart="never" nodeType="tmRoot"><p:childTnLst><p:seq concurrent="1" nextAc="seek"><p:cTn id="2" dur="indefinite" nodeType="mainSeq"><p:childTnLst>{body}</p:childTnLst></p:cTn><p:prevCondLst><p:cond evt="onPrev" delay="0"><p:tgtEl><p:sldTgt/></p:tgtEl></p:cond></p:prevCondLst><p:nextCondLst><p:cond evt="onNext" delay="0"><p:tgtEl><p:sldTgt/></p:tgtEl></p:cond></p:nextCondLst></p:seq></p:childTnLst></p:cTn></p:par></p:tnLst>{list}</p:timing>"#
     )
 }
 fn ms(s: f32) -> i64 {
     (s * 1000.0).round() as i64
 }
 
-fn effect(o: &mut String, a: &Anim, sp: usize, next: &mut impl FnMut() -> i32) {
-    let class = if a.emphasis() { "emph" } else if a.exit { "exit" } else { "entr" };
-    let preset = PRESETS.iter().find(|p| p.0 == a.effect).unwrap().1;
+fn effect(o: &mut String, a: &Anim, sp: usize, para: Option<usize>, page: (f32, f32), next: &mut impl FnMut() -> i32) {
+    let show = a.effect.class() == Class::Show;
+    let class = match a.effect.class() {
+        Class::Emphasis => "emph",
+        Class::Path => "path",
+        Class::Show => if a.exit { "exit" } else { "entr" },
+    };
+    let mut preset = PRESETS.iter().find(|p| p.0 == a.effect).unwrap().1;
+    if a.effect == Effect::Rise && a.dir == Dir::Up {
+        preset = 47;
+    }
     let sub = match a.effect {
         Effect::Fly | Effect::Wipe => SUBTYPES[a.dir as usize],
         Effect::Zoom => if a.exit { 32 } else { 16 },
+        Effect::Split => if a.exit { 21 } else { 37 },
+        Effect::Stretch => 10,
         _ => 0,
     };
     let node = match a.trigger {
@@ -606,11 +667,24 @@ fn effect(o: &mut String, a: &Anim, sp: usize, next: &mut impl FnMut() -> i32) {
         Trigger::With => "withEffect",
         Trigger::After => "afterEffect",
     };
-    let dur = ms(a.length()).max(1);
-    let tgt = format!(r#"<p:tgtEl><p:spTgt spid="{sp}"/></p:tgtEl>"#);
+    let dur = ms(if a.effect == Effect::Appear { 0.0 } else { a.dur }).max(1);
+    let tgt = match para {
+        Some(p) => format!(r#"<p:tgtEl><p:spTgt spid="{sp}"><p:txEl><p:pRg st="{p}" end="{p}"/></p:txEl></p:spTgt></p:tgtEl>"#),
+        None => format!(r#"<p:tgtEl><p:spTgt spid="{sp}"/></p:tgtEl>"#),
+    };
+    let mut more = String::new();
+    if para.is_some() {
+        more += r#" grpId="0""#;
+    }
+    if a.repeat > 1 {
+        let _ = write!(more, r#" repeatCount="{}""#, a.repeat * 1000);
+    }
+    if a.effect.class() == Class::Path {
+        more += r#" accel="50000" decel="50000""#;
+    }
     let _ = write!(
         o,
-        r#"<p:par><p:cTn id="{}" presetID="{preset}" presetClass="{class}" presetSubtype="{sub}" fill="hold" nodeType="{node}"><p:stCondLst><p:cond delay="{}"/></p:stCondLst><p:childTnLst>"#,
+        r#"<p:par><p:cTn id="{}" presetID="{preset}" presetClass="{class}" presetSubtype="{sub}"{more} fill="hold" nodeType="{node}"><p:stCondLst><p:cond delay="{}"/></p:stCondLst><p:childTnLst>"#,
         next(),
         ms(a.delay)
     );
@@ -622,44 +696,133 @@ fn effect(o: &mut String, a: &Anim, sp: usize, next: &mut impl FnMut() -> i32) {
             next()
         );
     };
-    if !a.emphasis() && !a.exit {
+    if show && !a.exit {
         set(o, next);
     }
-    let io = if a.exit { "out" } else { "in" };
-    let mut anim = |o: &mut String, attr: &str, from: &str, to: &str| {
-        let (from, to) = if a.exit { (to, from) } else { (from, to) };
-        let v = |s: &str| if s == "0" { r#"<p:fltVal val="0"/>"#.to_string() } else { format!(r#"<p:strVal val="{s}"/>"#) };
+    // Values of an attribute at moments from 0 to 1, as for coming in; leaving plays them backwards.
+    let anim = |o: &mut String, next: &mut dyn FnMut() -> i32, attr: &str, points: &[(f32, String)]| {
+        let mut points: Vec<(f32, &str)> = points.iter().map(|(t, v)| (if a.exit { 1.0 - t } else { *t }, v.as_str())).collect();
+        points.sort_by(|a, b| a.0.total_cmp(&b.0));
+        let mut list = String::new();
+        for (t, v) in points {
+            let v = if v.parse::<f32>().is_ok() { format!(r#"<p:fltVal val="{v}"/>"#) } else { format!(r#"<p:strVal val="{v}"/>"#) };
+            let _ = write!(list, r#"<p:tav tm="{}"><p:val>{v}</p:val></p:tav>"#, (t * 100000.0).round());
+        }
         let _ = write!(
             o,
-            r#"<p:anim calcmode="lin" valueType="num"><p:cBhvr additive="base"><p:cTn id="{}" dur="{dur}" fill="hold"/>{tgt}<p:attrNameLst><p:attrName>{attr}</p:attrName></p:attrNameLst></p:cBhvr><p:tavLst><p:tav tm="0"><p:val>{}</p:val></p:tav><p:tav tm="100000"><p:val>{}</p:val></p:tav></p:tavLst></p:anim>"#,
-            next(),
-            v(from),
-            v(to)
+            r#"<p:anim calcmode="lin" valueType="num"><p:cBhvr additive="base"><p:cTn id="{}" dur="{dur}" fill="hold"/>{tgt}<p:attrNameLst><p:attrName>{attr}</p:attrName></p:attrNameLst></p:cBhvr><p:tavLst>{list}</p:tavLst></p:anim>"#,
+            next()
         );
+    };
+    let ends = |a: &str, b: &str| [(0.0, a.to_string()), (1.0, b.to_string())];
+    let filter = |o: &mut String, next: &mut dyn FnMut() -> i32, f: &str| {
+        let io = if a.exit { "out" } else { "in" };
+        let _ = write!(o, r#"<p:animEffect transition="{io}" filter="{f}"><p:cBhvr><p:cTn id="{}" dur="{dur}"/>{tgt}</p:cBhvr></p:animEffect>"#, next());
+    };
+    let turn = |o: &mut String, next: &mut dyn FnMut() -> i32, by: f32, start: i64, dur: i64| {
+        let _ = write!(
+            o,
+            r#"<p:animRot by="{}"><p:cBhvr><p:cTn id="{}" dur="{dur}" fill="hold"><p:stCondLst><p:cond delay="{start}"/></p:stCondLst></p:cTn>{tgt}<p:attrNameLst><p:attrName>r</p:attrName></p:attrNameLst></p:cBhvr></p:animRot>"#,
+            (by * 60000.0) as i64,
+            next()
+        );
+    };
+    let scale = |o: &mut String, next: &mut dyn FnMut() -> i32, dur: i64, back: &str, by: f32| {
+        let by = (by * 100000.0).round();
+        let _ = write!(o, r#"<p:animScale><p:cBhvr><p:cTn id="{}" dur="{dur}"{back} fill="hold"/>{tgt}</p:cBhvr><p:by x="{by}" y="{by}"/></p:animScale>"#, next());
     };
     match a.effect {
         Effect::Appear => {}
         Effect::Fly => {
             let (x, y) = [("0-#ppt_w/2", "#ppt_y"), ("1+#ppt_w/2", "#ppt_y"), ("#ppt_x", "0-#ppt_h/2"), ("#ppt_x", "1+#ppt_h/2")][a.dir as usize];
-            anim(o, "ppt_x", x, "#ppt_x");
-            anim(o, "ppt_y", y, "#ppt_y");
+            anim(o, next, "ppt_x", &ends(x, "#ppt_x"));
+            anim(o, next, "ppt_y", &ends(y, "#ppt_y"));
         }
         Effect::Zoom => {
-            anim(o, "ppt_w", "0", "#ppt_w");
-            anim(o, "ppt_h", "0", "#ppt_h");
+            anim(o, next, "ppt_w", &ends("0", "#ppt_w"));
+            anim(o, next, "ppt_h", &ends("0", "#ppt_h"));
         }
-        Effect::Fade | Effect::Wipe => {
-            let f = if a.effect == Effect::Fade { "fade" } else { ["wipe(left)", "wipe(right)", "wipe(up)", "wipe(down)"][a.dir as usize] };
-            let _ = write!(o, r#"<p:animEffect transition="{io}" filter="{f}"><p:cBhvr><p:cTn id="{}" dur="{dur}"/>{tgt}</p:cBhvr></p:animEffect>"#, next());
+        Effect::Fade => filter(o, next, "fade"),
+        Effect::Wipe => filter(o, next, ["wipe(left)", "wipe(right)", "wipe(up)", "wipe(down)"][a.dir as usize]),
+        Effect::Split => filter(o, next, if a.exit { "barn(inVertical)" } else { "barn(outVertical)" }),
+        Effect::Rise => {
+            filter(o, next, "fade");
+            anim(o, next, "ppt_x", &ends("#ppt_x", "#ppt_x"));
+            let from = format!("#ppt_y{}{}", if a.dir == Dir::Up { "-" } else { "+" }, motion::RISE);
+            anim(o, next, "ppt_y", &ends(&from, "#ppt_y"));
         }
-        Effect::Pulse => {
-            let _ = write!(o, r#"<p:animScale><p:cBhvr><p:cTn id="{}" dur="{}" autoRev="1" fill="hold"/>{tgt}</p:cBhvr><p:by x="112000" y="112000"/></p:animScale>"#, next(), (dur / 2).max(1));
+        Effect::Bounce => {
+            filter(o, next, "fade");
+            let at = |i: i32| {
+                let p = i as f32 / 22.0;
+                (p, if i == 22 { "#ppt_y".into() } else { format!("#ppt_y-{:.4}", motion::DROP * (1.0 - motion::bounce(p))) })
+            };
+            anim(o, next, "ppt_y", &(0..=22).map(at).collect::<Vec<_>>());
         }
-        Effect::Spin => {
-            let _ = write!(o, r#"<p:animRot by="21600000"><p:cBhvr><p:cTn id="{}" dur="{dur}" fill="hold"/>{tgt}<p:attrNameLst><p:attrName>r</p:attrName></p:attrNameLst></p:cBhvr></p:animRot>"#, next());
+        Effect::Turn => {
+            anim(o, next, "ppt_w", &ends("0", "#ppt_w"));
+            anim(o, next, "ppt_h", &ends("0", "#ppt_h"));
+            anim(o, next, "style.rotation", &ends("90", "0"));
+            filter(o, next, "fade");
+        }
+        Effect::Stretch => {
+            anim(o, next, "ppt_w", &ends("0", "#ppt_w"));
+            anim(o, next, "ppt_h", &ends("#ppt_h", "#ppt_h"));
+        }
+        Effect::Pulse => scale(o, next, (dur / 2).max(1), r#" autoRev="1""#, 1.12),
+        Effect::Grow => scale(o, next, dur, "", a.amount),
+        Effect::Spin => turn(o, next, 360.0, 0, dur),
+        Effect::Shake => {
+            // Two swings to either side, each a quarter there and back.
+            let q = (dur / 8).max(1);
+            for (i, (by, n)) in [(1.0, 1), (-2.0, 2), (2.0, 2), (-2.0, 2), (1.0, 1)].into_iter().enumerate() {
+                turn(o, next, by * motion::SHAKE, q * [0, 1, 3, 5, 7][i], q * n);
+            }
+        }
+        Effect::Blink => {
+            let _ = write!(
+                o,
+                r#"<p:anim calcmode="discrete" valueType="str"><p:cBhvr><p:cTn id="{}" dur="{dur}" fill="hold"/>{tgt}<p:attrNameLst><p:attrName>style.visibility</p:attrName></p:attrNameLst></p:cBhvr><p:tavLst><p:tav tm="0"><p:val><p:strVal val="hidden"/></p:val></p:tav><p:tav tm="50000"><p:val><p:strVal val="visible"/></p:val></p:tav></p:tavLst></p:anim>"#,
+                next()
+            );
+        }
+        Effect::Dim => {
+            let v = (a.amount * 100.0).round() / 100.0;
+            let _ = write!(
+                o,
+                r#"<p:set><p:cBhvr><p:cTn id="{}" dur="{dur}"/>{tgt}<p:attrNameLst><p:attrName>style.opacity</p:attrName></p:attrNameLst></p:cBhvr><p:to><p:strVal val="{v}"/></p:to></p:set>"#,
+                next()
+            );
+            let _ = write!(o, r#"<p:animEffect filter="image" prLst="opacity: {v}"><p:cBhvr rctx="IE"><p:cTn id="{}" dur="{dur}"/>{tgt}</p:cBhvr></p:animEffect>"#, next());
+        }
+        Effect::Move | Effect::Circle => {
+            // Paths are measured in parts of the slide.
+            let at = |p: (f32, f32)| format!("{:.5} {:.5}", p.0 / page.0, p.1 / page.1);
+            let mut path = "M 0 0".to_string();
+            let mut points = "AA".to_string();
+            if a.effect == Effect::Move {
+                let _ = write!(path, " L {}", at(a.by));
+            } else {
+                let c = (a.by.0 / 2.0, a.by.1 / 2.0);
+                // A quarter of a circle as a Bézier curve, four times.
+                let (a, b, k) = ((-c.0, -c.1), rotate((-c.0, -c.1), 90.0), 0.5522848);
+                for i in 0..4 {
+                    let p = |p: (f32, f32), q: (f32, f32), k: f32| {
+                        let r = rotate((p.0 + q.0 * k, p.1 + q.1 * k), i as f32 * 90.0);
+                        at((r.0 + c.0, r.1 + c.1))
+                    };
+                    let _ = write!(path, " C {} {} {}", p(a, b, k), p(b, a, k), p(b, a, 0.0));
+                }
+                points = "AAAAA".into();
+            }
+            let _ = write!(
+                o,
+                r#"<p:animMotion origin="layout" path="{path} E" pathEditMode="relative" ptsTypes="{points}"><p:cBhvr><p:cTn id="{}" dur="{dur}" fill="hold"/>{tgt}<p:attrNameLst><p:attrName>ppt_x</p:attrName><p:attrName>ppt_y</p:attrName></p:attrNameLst></p:cBhvr></p:animMotion>"#,
+                next()
+            );
         }
     }
-    if a.exit && !a.emphasis() {
+    if show && a.exit {
         set(o, next);
     }
     *o += "</p:childTnLst></p:cTn></p:par>";

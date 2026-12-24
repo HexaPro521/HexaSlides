@@ -106,7 +106,7 @@ pub fn deck() -> Document {
         s.fill = Fill::Picture(key.clone());
     }
     s.elements.push(e);
-    let a = |target, effect, exit, dir, trigger, delay| Anim { target, effect, exit, dir, trigger, dur: 0.5, delay };
+    let a = |target, effect, exit, dir, trigger, delay| Anim { target, effect, exit, dir, trigger, dur: 0.5, delay, ..Default::default() };
     let id = |i: usize| s.elements[i].id;
     s.anims = vec![
         a(id(1), Effect::Fly, false, Dir::Left, Trigger::Click, 0.0),
@@ -148,5 +148,52 @@ pub fn deck() -> Document {
     s.hidden = true;
     add(s);
     d.footer = Footer { text: "Confidential".into(), show_text: true, show_number: true, skip_title: true };
+    d
+}
+
+pub const TRANSITIONS: [TransKind; 14] = {
+    use TransKind::*;
+    [Fade, Morph, Push, Wipe, Cover, Uncover, Split, Zoom, Circle, Clock, Blinds, Checker, Dissolve, Flip]
+};
+/// A presentation with every effect and transition.
+#[allow(dead_code)]
+pub fn moving() -> Document {
+    use Effect::*;
+    let mut d = Document::default();
+    let mut s = Slide::default();
+    let all = [Appear, Fade, Fly, Wipe, Zoom, Rise, Bounce, Turn, Stretch, Split, Pulse, Spin, Grow, Shake, Blink, Dim, Move, Circle];
+    for (i, e) in all.into_iter().enumerate() {
+        let mut b = Element::shape(Geom::Ellipse, 30.0 + (i % 6) as f32 * 150.0, 40.0 + (i / 6) as f32 * 110.0, 130.0, 80.0);
+        set_text(&mut b, &format!("{e:?}"));
+        let mut a = Anim::new(b.id, e);
+        match e {
+            Rise => a.dir = Dir::Up,
+            Pulse | Blink => a.repeat = 3,
+            Grow => a.amount = 0.6,
+            Move => a.by = (-120.0, 60.0),
+            Circle => a.by = (0.0, 90.0),
+            _ => {}
+        }
+        s.anims.push(a.clone());
+        if e.class() == Class::Show {
+            s.anims.push(Anim { exit: true, trigger: Trigger::After, delay: 0.3, ..a });
+        }
+        s.elements.push(b);
+    }
+    let mut t = Element::text_box("", TextStyle::default(), 40.0, 380.0, 500.0, 120.0);
+    set_text(&mut t, "First line\nSecond line\nThird line");
+    t.text_mut(None).unwrap().paras.iter_mut().for_each(|p| p.list = List::Bullet("•".into()));
+    s.anims.extend((0..3).map(|p| Anim { para: Some(p), ..Anim::new(t.id, [Fade, Wipe, Zoom][p]) }));
+    s.elements.push(t);
+    d.slides.push(Arc::new(s));
+    for (i, kind) in TRANSITIONS.into_iter().enumerate() {
+        let mut s = Slide { background: Some(Fill::Solid(Color::theme(ACCENT + (i % 6) as u8).shade(0.6))), ..Default::default() };
+        let mut b = Element::shape(Geom::Ellipse, 40.0 + i as f32 * 50.0, 60.0 + (i % 3) as f32 * 120.0, 160.0, 120.0 + i as f32 * 8.0);
+        set_text(&mut b, "Same");
+        s.elements.push(b);
+        s.elements.push(Element::text_box(&format!("{kind:?}"), TextStyle { size: 40.0, ..Default::default() }, 300.0, 440.0, 400.0, 60.0));
+        s.transition = Transition { kind, dir: Dir::Right, dur: 1.0, auto: None };
+        d.slides.push(Arc::new(s));
+    }
     d
 }

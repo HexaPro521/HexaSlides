@@ -2,9 +2,11 @@
 use super::App;
 use super::widgets::{BLUE, c32, icon, tool};
 use crate::model::*;
-use crate::render::{ElMod, Opts, Shown, View};
+use crate::motion::{self, length, state};
+use crate::render::{Opts, Shown, View};
 use eframe::egui::{self, Color32, Key, Pos2, Rect, RichText, Sense, Stroke as Line, Ui, Vec2, ViewportBuilder, ViewportCommand, ViewportId, pos2, vec2};
 use std::collections::HashMap;
+use std::sync::Arc;
 
 #[derive(Clone, Copy, PartialEq, Debug)]
 enum Marker {
@@ -30,6 +32,8 @@ pub struct Show {
     tex: Option<Shown>,
     key: Option<(usize, usize, (u32, u32), bool)>,
     from: Option<Shown>,
+    /// The slide that is morphing into this one.
+    morph: Option<Arc<Slide>>,
     presenter: bool,
     windowed: bool,
     typed: String,
@@ -38,82 +42,6 @@ pub struct Show {
     /// Whether the browser was showing the page full screen.
     #[cfg(target_arch = "wasm32")]
     full: bool,
-}
-
-/// State of every animated element at a moment `t` seconds into a step.
-pub fn state(doc: &Document, slide: &Slide, step: usize, t: f32) -> HashMap<Id, ElMod> {
-    let mut out: HashMap<Id, ElMod> = HashMap::new();
-    // What enters later is hidden at first.
-    let mut seen = vec![];
-    for a in slide.anims.iter().filter(|a| !a.emphasis()) {
-        if !seen.contains(&a.target) {
-            seen.push(a.target);
-            if !a.exit {
-                out.insert(a.target, ElMod { alpha: 0.0, ..Default::default() });
-            }
-        }
-    }
-    for (n, s) in slide.steps().iter().enumerate().take(step + 1) {
-        for (i, start) in s {
-            let a = &slide.anims[*i];
-            let time = if n < step { f32::MAX } else { t - start };
-            if time < 0.0 {
-                continue;
-            }
-            let len = a.length();
-            let p = if len <= 0.0 { 1.0 } else { (time / len).min(1.0) };
-            let Some(e) = slide.el(a.target) else { continue };
-            let mut m = ElMod::default();
-            if a.emphasis() {
-                // Emphasis plays on top of whatever state the element is in.
-                m = out.get(&a.target).copied().unwrap_or_default();
-                match a.effect {
-                    Effect::Pulse => m.scale = 1.0 + 0.12 * (p * std::f32::consts::PI).sin(),
-                    _ => m.rot = if p < 1.0 { ease(p) * 360.0 } else { 0.0 },
-                }
-                out.insert(a.target, m);
-                continue;
-            }
-            // `v` is how much of the element is there: 0 to 1 when entering, 1 to 0 when leaving.
-            let v = if a.exit { 1.0 - p } else { p };
-            if v <= 0.0 {
-                m.alpha = 0.0;
-            } else if v < 1.0 {
-                match a.effect {
-                    Effect::Fade => m.alpha = v,
-                    Effect::Zoom => m.scale = ease(v),
-                    Effect::Wipe => {
-                        m.clip = Some(match a.dir {
-                            Dir::Left => [-0.1, -0.1, v, 1.1],
-                            Dir::Right => [1.0 - v, -0.1, 1.1, 1.1],
-                            Dir::Up => [-0.1, -0.1, 1.1, v],
-                            Dir::Down => [-0.1, 1.0 - v, 1.1, 1.1],
-                        })
-                    }
-                    Effect::Fly => {
-                        let b = e.bounds();
-                        let q = 1.0 - ease(v);
-                        match a.dir {
-                            Dir::Left => m.dx = -b[2] * q,
-                            Dir::Right => m.dx = (doc.width - b[0]) * q,
-                            Dir::Up => m.dy = -b[3] * q,
-                            Dir::Down => m.dy = (doc.height - b[1]) * q,
-                        }
-                    }
-                    _ => {}
-                }
-            }
-            out.insert(a.target, m);
-        }
-    }
-    out
-}
-fn ease(p: f32) -> f32 {
-    1.0 - (1.0 - p).powi(3)
-}
-/// How long a step takes until everything in it has finished.
-pub fn length(slide: &Slide, step: usize) -> f32 {
-    slide.steps().get(step).map_or(0.0, |s| s.iter().map(|(i, t)| t + slide.anims[*i].length()).fold(0.0, f32::max))
 }
 
 fn screen() -> ViewportId {
@@ -147,6 +75,7 @@ impl App {
             tex: None,
             key: None,
             from: None,
+            morph: None,
             presenter: windowed || (self.settings.presenter && !self.monitors.is_empty()),
             windowed,
             typed: String::new(),
@@ -172,6 +101,7 @@ impl App {
     fn jump(&mut self, to: usize, step: usize, now: f64, animate: bool) {
         let Some(s) = &mut self.show else { return };
         let t = self.doc.slides[to].transition.clone();
+        s.morph = (animate && t.kind == TransKind::Morph).then(|| self.doc.slides[s.cur].clone());
         (s.cur, s.step, s.ended, s.blank) = (to, step, false, None);
         s.from = s.tex.take();
         s.key = None;
@@ -320,8 +250,18 @@ impl App {
         if s.key == Some(key) && still {
             return;
         }
-        let mods = state(&self.doc, &slide, s.step, if t < 0.0 { -1.0 } else { t });
         let view = View { scale: px.0 as f32 / self.doc.width, x: 0.0, y: 0.0 };
+        if let (Some((tr, at)), Some(old)) = (&s.transition, &s.morph) {
+            let mut doc = self.doc.clone();
+            let (between, mods) = motion::morph(&doc, old, &slide, ((now - at) as f32 / tr.dur.max(0.01)).clamp(0.0, 1.0));
+            doc.slides[s.cur] = Arc::new(between);
+            s.key = None;
+            if self.r.show(ctx, &mut s.tex, &doc, s.cur, px, view, &Opts { mods: Some(&mods), ..Default::default() }, true).is_err() {
+                self.r.recover();
+            }
+            return;
+        }
+        let mods = state(&self.doc, &slide, s.step, if t < 0.0 { -1.0 } else { t });
         match self.r.show(ctx, &mut s.tex, &self.doc, s.cur, px, view, &Opts { mods: Some(&mods), ..Default::default() }, true) {
             Ok(_) => s.key = Some(key),
             Err(_) => self.r.recover(),
@@ -373,12 +313,13 @@ impl App {
         let ppp = ctx.pixels_per_point();
         let px = ((r.width() * ppp).round().max(1.0) as u32, (r.height() * ppp).round().max(1.0) as u32);
         if clock {
-            self.show_texture(&ctx, px, now);
             let s = self.show.as_mut().unwrap();
             if s.transition.as_ref().is_some_and(|(t, at)| now - at >= t.dur as f64) {
                 s.transition = None;
                 s.from = None;
             }
+            self.show_texture(&ctx, px, now);
+            let s = self.show.as_ref().unwrap();
             let slide = &self.doc.slides[s.cur];
             if let (Some(a), false, None) = (slide.transition.auto, s.ended, s.blank) {
                 let at = s.since + a.max(length(slide, s.step)) as f64;
@@ -448,7 +389,7 @@ impl App {
                     let hit = self.doc.slides[s.cur].elements.iter().rev().find(|e| e.link.is_some() && self.r.hit(e, q, 2.0)).cloned();
                     // An element that has not appeared yet can't be clicked.
                     let mods = state(&self.doc, &self.doc.slides[s.cur], s.step, (now - s.since) as f32);
-                    let hit = hit.filter(|e| mods.get(&e.id).is_none_or(|m| m.alpha > 0.0) && !s.ended && s.blank.is_none());
+                    let hit = hit.filter(|e| mods.get(&(e.id, None)).is_none_or(|m| m.alpha > 0.0) && !s.ended && s.blank.is_none());
                     if let Some(e) = hit {
                         ctx.set_cursor_icon(egui::CursorIcon::PointingHand);
                         s.pointer_moved = now;
@@ -580,8 +521,8 @@ fn image(p: &egui::Painter, t: egui::TextureId, r: Rect, alpha: f32) {
 }
 
 /// One frame of a transition; `f` runs from 0 to 1.
-fn blend(p: &egui::Painter, r: Rect, old: egui::TextureId, new: egui::TextureId, t: &Transition, f: f32) {
-    let e = f * f * (3.0 - 2.0 * f);
+pub(super) fn blend(p: &egui::Painter, r: Rect, old: egui::TextureId, new: egui::TextureId, t: &Transition, f: f32) {
+    let e = motion::smooth(f);
     let size = r.size();
     // Unit vector from the slide towards the side the new one comes from.
     let d = match t.dir {
@@ -591,8 +532,31 @@ fn blend(p: &egui::Painter, r: Rect, old: egui::TextureId, new: egui::TextureId,
         Dir::Down => vec2(0.0, 1.0),
     };
     let part = |tex, c: Rect| p.with_clip_rect(c.intersect(p.clip_rect())).image(tex, r, Rect::from_min_max(pos2(0.0, 0.0), pos2(1.0, 1.0)), Color32::WHITE);
+    // Pieces of the slide, given as fractions of it.
+    let tiles = |tex, tiles: &mut dyn Iterator<Item = [f32; 4]>| {
+        let mut m = egui::Mesh::with_texture(tex);
+        for [x0, y0, x1, y1] in tiles {
+            let uv = Rect::from_min_max(pos2(x0, y0), pos2(x1, y1));
+            m.add_rect_with_uv(Rect::from_min_max(r.min + uv.min.to_vec2() * size, r.min + uv.max.to_vec2() * size), uv, Color32::WHITE);
+        }
+        p.add(m);
+    };
+    // A slice of the slide around its middle, from the top clockwise.
+    let fan = |tex, turn: f32, radius: f32| {
+        let mut m = egui::Mesh::with_texture(tex);
+        let mut at = |pos: Pos2| m.vertices.push(egui::epaint::Vertex { pos, uv: ((pos - r.min) / size).to_pos2(), color: Color32::WHITE });
+        let n = 96;
+        at(r.center());
+        for i in 0..=n {
+            let a = turn * std::f32::consts::TAU * i as f32 / n as f32;
+            at(r.center() + vec2(a.sin(), -a.cos()) * radius);
+        }
+        (1..=n).for_each(|i| m.add_triangle(0, i, i + 1));
+        p.with_clip_rect(r.intersect(p.clip_rect())).add(m);
+    };
     match t.kind {
-        TransKind::None => image(p, new, r, 1.0),
+        // A morph is drawn as a slide of its own.
+        TransKind::None | TransKind::Morph => image(p, new, r, 1.0),
         TransKind::Fade => {
             image(p, old, r, 1.0);
             image(p, new, r, f);
@@ -621,6 +585,67 @@ fn blend(p: &egui::Painter, r: Rect, old: egui::TextureId, new: egui::TextureId,
             image(p, old, r, 1.0);
             image(p, new, Rect::from_center_size(r.center(), size * (0.3 + 0.7 * e)), f);
         }
+        TransKind::Circle => {
+            image(p, old, r, 1.0);
+            fan(new, 1.0, size.length() * 0.505 * e);
+        }
+        TransKind::Clock => {
+            image(p, old, r, 1.0);
+            fan(new, e, size.length());
+        }
+        TransKind::Blinds => {
+            image(p, old, r, 1.0);
+            let n = 8;
+            tiles(new, &mut (0..n).map(|i| {
+                // Each slat opens from the side the new slide comes from.
+                let (a, w) = (i as f32 / n as f32, 1.0 / n as f32);
+                let (a, z) = if d.x + d.y < 0.0 { (a, a + w * e) } else { (a + w * (1.0 - e), a + w) };
+                if d.x != 0.0 { [a, 0.0, z, 1.0] } else { [0.0, a, 1.0, z] }
+            }));
+        }
+        TransKind::Checker => {
+            image(p, old, r, 1.0);
+            let (nx, ny) = (8, 6);
+            tiles(new, &mut (0..nx * ny).map(|i| {
+                let (x, y) = (i % nx, i / nx);
+                let open = (f * 2.0 - ((x + y) % 2) as f32).clamp(0.0, 1.0);
+                let (w, h) = (1.0 / nx as f32, 1.0 / ny as f32);
+                [x as f32 * w, y as f32 * h, (x as f32 + open) * w, (y + 1) as f32 * h]
+            }));
+        }
+        TransKind::Dissolve => {
+            image(p, old, r, 1.0);
+            let (nx, ny) = (64u32, 36);
+            // An even scattering that is the same in every frame.
+            let order = |i: u32| (i.wrapping_mul(2654435761) ^ (i.wrapping_mul(40503) << 7)).wrapping_mul(2246822519) >> 8;
+            tiles(new, &mut (0..nx * ny).filter(|i| (order(*i) as f32 / (1u32 << 24) as f32) < f).map(|i| {
+                let (x, y) = ((i % nx) as f32, (i / nx) as f32);
+                [x / nx as f32, y / ny as f32, (x + 1.0) / nx as f32, (y + 1.0) / ny as f32]
+            }));
+        }
+        TransKind::Flip => {
+            // The slide turns around like a card, away from the side it is pushed on.
+            let (tex, turn) = if e < 0.5 { (old, e) } else { (new, e - 1.0) };
+            let (sin, cos) = (turn * std::f32::consts::PI * (d.x + d.y)).sin_cos();
+            let across = d.x != 0.0;
+            let mut m = egui::Mesh::with_texture(tex);
+            let n = 48;
+            for i in 0..=n {
+                let u = i as f32 / n as f32;
+                let near = 1.0 / (1.0 + (u - 0.5) * sin * 0.7);
+                for v in [0.0, 1.0] {
+                    let (a, b) = ((u - 0.5) * cos * near, (v - 0.5) * near);
+                    let (at, uv) = if across { (vec2(a, b), pos2(u, v)) } else { (vec2(b, a), pos2(v, u)) };
+                    m.vertices.push(egui::epaint::Vertex { pos: r.center() + at * size, uv, color: Color32::WHITE });
+                }
+                if i > 0 {
+                    let k = i * 2;
+                    m.add_triangle(k - 2, k - 1, k);
+                    m.add_triangle(k - 1, k + 1, k);
+                }
+            }
+            p.add(m);
+        }
     }
 }
 
@@ -634,24 +659,3 @@ impl Wheel for egui::InputState {
     }
 }
 
-#[cfg(test)]
-mod tests {
-    use super::*;
-    #[test]
-    fn steps_and_states() {
-        let mut s = Slide::default();
-        s.elements = (0..2).map(|i| Element::shape(Geom::Rect, i as f32 * 100.0, 0.0, 50.0, 50.0)).collect();
-        let (a, b) = (s.elements[0].id, s.elements[1].id);
-        let an = |target, effect, exit, trigger| Anim { target, effect, exit, dir: Dir::Left, trigger, dur: 1.0, delay: 0.0 };
-        s.anims = vec![an(a, Effect::Fade, false, Trigger::Click), an(b, Effect::Fly, false, Trigger::After), an(a, Effect::Fade, true, Trigger::Click)];
-        assert_eq!(s.steps(), vec![vec![], vec![(0, 0.0), (1, 1.0)], vec![(2, 0.0)]]);
-        assert_eq!(length(&s, 1), 2.0);
-        let d = Document::default();
-        let at = |step, t| state(&d, &s, step, t);
-        assert_eq!((at(0, 9.0)[&a].alpha, at(0, 9.0)[&b].alpha), (0.0, 0.0));
-        assert_eq!((at(1, 0.5)[&a].alpha, at(1, 0.5)[&b].alpha), (0.5, 0.0));
-        assert!(at(1, 1.2)[&b].dx < 0.0);
-        assert_eq!(at(1, 5.0)[&b], ElMod::default());
-        assert_eq!((at(2, 1.0)[&a].alpha, at(2, 1.0)[&b].alpha), (0.0, 1.0));
-    }
-}

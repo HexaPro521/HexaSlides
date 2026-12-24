@@ -1,11 +1,13 @@
 //! The editing area: draws the slide and handles selecting, dragging, drawing and typing.
+use super::show::blend;
 use super::widgets::BLUE;
 use super::{App, Cmd, Look, Tab, TextEdit};
 use crate::geom;
 use crate::model::*;
-use crate::render::{LaidText, Opts, Shown, View};
+use crate::motion;
+use crate::render::{LaidText, Mods, Opts, Shown, View};
 use crate::textedit::{self, Pos};
-use eframe::egui::{self, Color32, CursorIcon, Event, Key, Pos2, Rect, Sense, Stroke as Line, Ui, Vec2, pos2, vec2};
+use eframe::egui::{self, Color32, CursorIcon, Event, Key, Pos2, Rect, Sense, Stroke as Line, TextureId, Ui, Vec2, pos2, vec2};
 use std::sync::Arc;
 
 pub fn id() -> egui::Id {
@@ -37,7 +39,22 @@ pub enum Drag {
     Column { index: usize, start: f32, orig: Element },
     Row { index: usize, start: f32, orig: Element },
     Pan(Vec2),
+    /// The end of a motion path; the number is the animation's.
+    Path(usize),
 }
+
+/// Plays motion on the slide being edited.
+pub struct Preview {
+    /// The slide with the animations to play.
+    slide: Slide,
+    start: f64,
+    transition: Transition,
+    /// Pictures of the slides before and after, for the transition.
+    old: Option<Shown>,
+    new: Option<Shown>,
+}
+/// Rest between the clicks of a preview, in seconds.
+const PAUSE: f32 = 0.35;
 
 #[derive(Default)]
 pub struct Cache {
@@ -141,6 +158,10 @@ impl App {
             map = self.map(rect);
         }
 
+        // Going on with the work ends a preview.
+        if self.preview.is_some() && (self.edit.is_some() || resp.is_pointer_button_down_on() || ctx.input(|i| i.events.iter().any(|e| matches!(e, Event::Key { pressed: true, .. })))) {
+            self.preview = None;
+        }
         self.pointer(ui, &resp, map);
         if self.typing_elsewhere(&ctx) {
             // A dialog or side panel field has the keyboard.
@@ -180,8 +201,11 @@ impl App {
         let fresh = self.canvas.key.as_ref().is_some_and(|k| {
             Arc::ptr_eq(&k.slide, slide) && k.look == look && k.view == view && k.px == px && k.editing == editing && k.number == self.cur
         });
+        if self.paint_preview(ui, &p, rect, page, view, px) {
+            return;
+        }
         if !fresh {
-            let slide = slide.clone();
+            let slide = self.doc.slides[self.cur].clone();
             match self.r.show(ui.ctx(), &mut self.canvas.tex, &self.doc, self.cur, px, view, &Opts { prompts: true, mods: None, editing }, false) {
                 Ok(_) => self.canvas.key = Some(Key_ { slide, look, view, px, number: self.cur, editing }),
                 Err(_) => {
@@ -202,6 +226,107 @@ impl App {
             (1..(self.doc.height / 24.0) as i32 + 1).for_each(|i| { gp.hline(page.x_range(), page.top() + i as f32 * step, line); });
         }
         self.overlay(ui, &p, map);
+    }
+
+    /// Plays what is animated on this slide: everything, or only the given animations.
+    pub(super) fn start_preview(&mut self, ctx: &egui::Context, anims: Option<Vec<Anim>>, transition: bool) {
+        self.stop_edit();
+        let mut slide = self.slide().clone();
+        let mut tr = std::mem::take(&mut slide.transition);
+        if !transition || self.cur == 0 {
+            tr.kind = TransKind::None;
+        }
+        if let Some(a) = anims {
+            slide.anims = a;
+        }
+        self.preview = Some(Preview { slide, start: ctx.input(|i| i.time), transition: tr, old: None, new: None });
+        ctx.request_repaint();
+    }
+    pub fn is_previewing(&self) -> bool {
+        self.preview.is_some()
+    }
+
+    /// Paints the current moment of a preview. Returns whether there is one.
+    fn paint_preview(&mut self, ui: &Ui, p: &egui::Painter, rect: Rect, page: Rect, view: View, px: (u32, u32)) -> bool {
+        let Some(mut v) = self.preview.take() else { return false };
+        let ctx = ui.ctx().clone();
+        if v.slide.id != self.slide().id {
+            return false;
+        }
+        let mut t = (ctx.input(|i| i.time) - v.start) as f32;
+        let dur = if v.transition.kind == TransKind::None { 0.0 } else { v.transition.dur };
+        let whole = Rect::from_min_max(pos2(0.0, 0.0), pos2(1.0, 1.0));
+        // The canvas is drawn anew once this is over.
+        self.canvas.key = None;
+        let mut drawn = Ok(TextureId::default());
+        if t < dur {
+            let f = t / dur;
+            let ppp = ctx.pixels_per_point();
+            let size = ((page.width() * ppp).round().clamp(1.0, 8192.0) as u32, (page.height() * ppp).round().clamp(1.0, 8192.0) as u32);
+            let whole = View { scale: size.0 as f32 / self.doc.width, x: 0.0, y: 0.0 };
+            let morph = v.transition.kind == TransKind::Morph;
+            if v.old.is_none() {
+                let mods = motion::state(&self.doc, &self.doc.slides[self.cur - 1], usize::MAX - 1, 0.0);
+                drawn = self.r.show(&ctx, &mut v.old, &self.doc, self.cur - 1, size, whole, &Opts { mods: Some(&mods), ..Default::default() }, true);
+            }
+            if morph {
+                let mut doc = self.doc.clone();
+                let (s, mods) = motion::morph(&doc, &self.doc.slides[self.cur - 1], &v.slide, f);
+                doc.slides[self.cur] = Arc::new(s);
+                drawn = drawn.and(self.r.show(&ctx, &mut v.new, &doc, self.cur, size, whole, &Opts { mods: Some(&mods), ..Default::default() }, true));
+            } else if v.new.is_none() {
+                let mods = motion::state(&self.doc, &v.slide, 0, -1.0);
+                drawn = drawn.and(self.r.show(&ctx, &mut v.new, &self.doc, self.cur, size, whole, &Opts { mods: Some(&mods), ..Default::default() }, true));
+            }
+            if let (Some(a), Some(b)) = (&v.old, &v.new) {
+                blend(&p.with_clip_rect(page.intersect(p.clip_rect())), page, a.id(), b.id(), &v.transition, f);
+            }
+        } else {
+            t -= dur;
+            // One click after the other.
+            let steps = v.slide.steps();
+            let mut step = 0;
+            while step + 1 < steps.len() && t >= motion::length(&v.slide, step) + if steps[step].is_empty() { 0.0 } else { PAUSE } {
+                t -= motion::length(&v.slide, step) + if steps[step].is_empty() { 0.0 } else { PAUSE };
+                step += 1;
+            }
+            if step + 1 == steps.len() && t > motion::length(&v.slide, step) + if v.slide.anims.is_empty() { 0.0 } else { PAUSE * 2.0 } {
+                ctx.request_repaint();
+                return false;
+            }
+            let mods: Mods = motion::state(&self.doc, &v.slide, step, t);
+            drawn = self.r.show(&ctx, &mut self.canvas.tex, &self.doc, self.cur, px, view, &Opts { prompts: true, mods: Some(&mods), editing: None }, false);
+            if let Some(t) = &self.canvas.tex {
+                p.image(t.id(), rect, whole, Color32::WHITE);
+            }
+        }
+        if drawn.is_err() {
+            self.r.recover();
+            return false;
+        }
+        self.preview = Some(v);
+        ctx.request_repaint();
+        true
+    }
+
+    /// Motion paths of the selected elements: animation, start and end.
+    fn paths(&self) -> Vec<(usize, P, P)> {
+        if self.tab != Tab::Motion || self.edit.is_some() || self.tool != Tool::Select {
+            return vec![];
+        }
+        // Paths of one element follow each other.
+        let mut from: std::collections::HashMap<(Id, Option<usize>), P> = Default::default();
+        let mut out = vec![];
+        for (i, a) in self.slide().anims.iter().enumerate().filter(|(_, a)| a.effect.class() == Class::Path && self.sel.contains(&a.target)) {
+            let Some(e) = self.el(a.target) else { continue };
+            let o = from.entry((a.target, a.para)).or_insert(e.center());
+            let z = (o.0 + a.by.0, o.1 + a.by.1);
+            out.push((i, *o, z));
+            if a.effect == Effect::Move {
+                *o = z;
+            }
+        }
+        out
     }
 
     fn overlay(&mut self, ui: &Ui, p: &egui::Painter, map: Map) {
@@ -243,6 +368,18 @@ impl App {
                 p.rect_stroke(r, 0.0, Line::new(1.0, BLUE.gamma_multiply(0.6)), egui::StrokeKind::Middle);
                 HANDLES.iter().for_each(|h| dot(multi_handle(r, *h), false));
             }
+        }
+        for (i, a, z) in self.paths() {
+            let green = Color32::from_rgb(20, 150, 90);
+            let (a, z) = (map.to(a), map.to(z));
+            let line = if self.slide().anims[i].effect == Effect::Circle {
+                (0..=48).map(|n| a + (z - a) / 2.0 - egui::emath::Rot2::from_angle(n as f32 / 48.0 * std::f32::consts::TAU) * ((z - a) / 2.0)).collect()
+            } else {
+                vec![a, z]
+            };
+            p.extend(egui::Shape::dashed_line(&line, Line::new(2.0, green), 7.0, 4.0));
+            p.circle_filled(a, 3.5, green);
+            p.circle(z, 6.0, Color32::WHITE, Line::new(2.0, green));
         }
         for (vertical, at) in &self.canvas.guides {
             let line = Line::new(1.0, Color32::from_rgb(235, 60, 140));
@@ -435,6 +572,9 @@ impl App {
             return None;
         }
         let near = |q: Pos2| q.distance(pos) < 8.0;
+        if let Some(q) = self.paths().iter().rev().find(|q| near(map.to(q.2))) {
+            return Some(Handle::Path(q.0));
+        }
         let sel: Vec<&Element> = self.selected().filter(|e| !e.locked).collect();
         if let [e] = sel.as_slice() {
             if e.is_line() {
@@ -486,7 +626,7 @@ impl App {
         }
         match self.handle_at(pos, map) {
             Some(Handle::Rotate) => return CursorIcon::Grab,
-            Some(Handle::End(_)) => return CursorIcon::Crosshair,
+            Some(Handle::End(_) | Handle::Path(_)) => return CursorIcon::Crosshair,
             Some(Handle::Column(_)) => return CursorIcon::ResizeHorizontal,
             Some(Handle::Row(_)) => return CursorIcon::ResizeVertical,
             Some(Handle::Size(h)) => {
@@ -556,6 +696,10 @@ impl App {
                 self.drag = Some(Drag::LineEnd { first, orig: orig[0].clone() });
                 return;
             }
+            Some(Handle::Path(i)) => {
+                self.drag = Some(Drag::Path(i));
+                return;
+            }
             Some(Handle::Column(index)) => {
                 let e = orig[0].clone();
                 self.drag = Some(Drag::Column { index, start: e.to_local(p).0, orig: e });
@@ -574,7 +718,10 @@ impl App {
             self.drag = Some(Drag::Marquee { start: p, now: p, base });
             return;
         };
-        self.tab = Tab::Format;
+        // Whoever is animating wants to pick the next object to animate.
+        if self.tab != Tab::Motion {
+            self.tab = Tab::Format;
+        }
         let was_selected = self.sel.contains(&hit);
         let toggle = mods.shift || mods.command;
         if !was_selected {
@@ -773,6 +920,18 @@ impl App {
                     }
                 }
                 self.fit_table(orig.id);
+            }
+            Drag::Path(i) => {
+                if let Some((_, from, _)) = self.paths().into_iter().find(|q| q.0 == *i) {
+                    let mut q = p;
+                    if mods.shift {
+                        q = snap_angle(from, q);
+                    } else if !mods.alt {
+                        let s = self.snap(&[q.0], &[q.1], &[], map.k);
+                        q = (q.0 + s.0, q.1 + s.1);
+                    }
+                    self.slide_mut().anims[*i].by = (q.0 - from.0, q.1 - from.1);
+                }
             }
             Drag::Pan(_) => {}
         }
@@ -1154,6 +1313,7 @@ enum Handle {
     Size((i8, i8)),
     Rotate,
     End(bool),
+    Path(usize),
     Column(usize),
     Row(usize),
 }

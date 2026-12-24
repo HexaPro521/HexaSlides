@@ -793,9 +793,52 @@ pub enum Effect {
     Fly,
     Wipe,
     Zoom,
-    /// The last two are emphasis effects; the class is ignored for them.
+    /// Floats a little way into place while fading.
+    Rise,
+    Bounce,
+    /// Grows while turning.
+    Turn,
+    Stretch,
+    Split,
+    // Emphasis: these play on an element that stays.
     Pulse,
     Spin,
+    /// Changes size to `amount`, and stays that way.
+    Grow,
+    Shake,
+    Blink,
+    /// Fades to an opacity of `amount`, and stays that way.
+    Dim,
+    // Motion paths.
+    /// Along a line to `by`, and stays there.
+    Move,
+    /// Once around a circle that has `by` on its far side.
+    Circle,
+}
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Class {
+    /// Brings an element in, or takes it out.
+    Show,
+    Emphasis,
+    Path,
+}
+impl Effect {
+    pub fn class(self) -> Class {
+        use Effect::*;
+        match self {
+            Pulse | Spin | Grow | Shake | Blink | Dim => Class::Emphasis,
+            Move | Circle => Class::Path,
+            _ => Class::Show,
+        }
+    }
+    /// The edges it can come from.
+    pub fn dirs(self) -> &'static [Dir] {
+        match self {
+            Effect::Fly | Effect::Wipe => &[Dir::Left, Dir::Right, Dir::Up, Dir::Down],
+            Effect::Rise => &[Dir::Down, Dir::Up],
+            _ => &[],
+        }
+    }
 }
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, Default)]
 pub enum Trigger {
@@ -805,8 +848,11 @@ pub enum Trigger {
     After,
 }
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
 pub struct Anim {
     pub target: Id,
+    /// Only this paragraph of the element's text.
+    pub para: Option<usize>,
     pub effect: Effect,
     pub exit: bool,
     /// The edge the element comes from (or leaves to).
@@ -814,13 +860,52 @@ pub struct Anim {
     pub trigger: Trigger,
     pub dur: f32,
     pub delay: f32,
+    /// How many times it plays.
+    pub repeat: u32,
+    /// The new size or opacity, for the effects that change them.
+    pub amount: f32,
+    /// Where a motion path goes, from the element's own place.
+    pub by: (f32, f32),
+}
+impl Default for Anim {
+    fn default() -> Self {
+        Self { target: 0, para: None, effect: Effect::Fade, exit: false, dir: Dir::Left, trigger: Trigger::Click, dur: 0.5, delay: 0.0, repeat: 1, amount: 1.0, by: (0.0, 0.0) }
+    }
 }
 impl Anim {
-    pub fn emphasis(&self) -> bool {
-        matches!(self.effect, Effect::Pulse | Effect::Spin)
+    /// An animation with the settings that suit its effect.
+    pub fn new(target: Id, effect: Effect) -> Self {
+        let mut a = Self { target, ..Default::default() };
+        a.set_effect(effect);
+        a
+    }
+    pub fn set_effect(&mut self, effect: Effect) {
+        self.effect = effect;
+        if !effect.dirs().contains(&self.dir) {
+            self.dir = *effect.dirs().first().unwrap_or(&Dir::Left);
+        }
+        self.dur = match effect {
+            Effect::Bounce | Effect::Spin | Effect::Move => 1.0,
+            Effect::Circle => 2.0,
+            Effect::Rise | Effect::Turn | Effect::Shake => 0.7,
+            _ => 0.5,
+        };
+        self.amount = match effect {
+            Effect::Grow => 1.5,
+            Effect::Dim => 0.4,
+            _ => 1.0,
+        };
+        if effect.class() == Class::Path && self.by == (0.0, 0.0) {
+            self.by = (200.0, 0.0);
+        }
+        if effect.class() == Class::Show {
+            self.repeat = 1;
+        } else {
+            self.exit = false;
+        }
     }
     pub fn length(&self) -> f32 {
-        if self.effect == Effect::Appear { 0.0 } else { self.dur }
+        if self.effect == Effect::Appear { 0.0 } else { self.dur * self.repeat.max(1) as f32 }
     }
 }
 
@@ -835,6 +920,20 @@ pub enum TransKind {
     Uncover,
     Split,
     Zoom,
+    /// Objects on both slides glide from one place to the other.
+    Morph,
+    Circle,
+    Clock,
+    Blinds,
+    Checker,
+    Dissolve,
+    Flip,
+}
+impl TransKind {
+    pub fn has_dir(self) -> bool {
+        use TransKind::*;
+        matches!(self, Push | Wipe | Cover | Uncover | Blinds | Flip)
+    }
 }
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct Transition {
@@ -915,10 +1014,15 @@ impl Slide {
         s.anims.iter_mut().for_each(|a| a.target = *map.get(&a.target).unwrap_or(&a.target));
         s
     }
+    /// Whether the element, and the paragraph, of an animation are still there.
+    pub fn has_target(&self, a: &Anim) -> bool {
+        self.el(a.target).is_some_and(|e| a.para.is_none_or(|p| e.text(None).is_some_and(|t| p < t.paras.len())))
+    }
     /// Drops animations whose element is gone.
     pub fn prune(&mut self) {
-        let ids: Vec<Id> = self.elements.iter().map(|e| e.id).collect();
-        self.anims.retain(|a| ids.contains(&a.target));
+        let mut anims = std::mem::take(&mut self.anims);
+        anims.retain(|a| self.has_target(a));
+        self.anims = anims;
     }
     /// Animations split into click steps. Step 0 runs by itself when the slide appears.
     /// Each entry is (animation index, start time in seconds within the step).
