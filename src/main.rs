@@ -1,10 +1,14 @@
 #![cfg_attr(all(windows, not(debug_assertions)), windows_subsystem = "windows")]
+#[cfg(not(target_arch = "wasm32"))]
 use eframe::egui;
+#[cfg(not(target_arch = "wasm32"))]
 use hexaslides::{app::App, export, render::Renderer, storage};
+#[cfg(not(target_arch = "wasm32"))]
 use std::path::PathBuf;
 
 /// `hexaslides --convert input output` where the output is .pdf, .pptx, .hexa, or a folder
 /// that receives one PNG per slide.
+#[cfg(not(target_arch = "wasm32"))]
 fn convert(from: PathBuf, to: PathBuf) -> Result<(), String> {
     let doc = storage::load(&from)?;
     let start = || Renderer::new().map_err(|e| e.to_string());
@@ -16,6 +20,12 @@ fn convert(from: PathBuf, to: PathBuf) -> Result<(), String> {
     }
 }
 
+#[cfg(target_arch = "wasm32")]
+fn main() {
+    hexaslides::web::run();
+}
+
+#[cfg(not(target_arch = "wasm32"))]
 fn main() {
     let args: Vec<PathBuf> = std::env::args_os().skip(1).map(PathBuf::from).collect();
     if args.first().is_some_and(|a| a.as_os_str() == "--convert") {

@@ -283,7 +283,7 @@ impl Gfx {
     }
 
     /// Everything until `end_group` is recorded, to be placed as a whole.
-    pub fn begin_group(&mut self) -> Result<()> {
+    pub fn begin_group(&mut self, _: &Mat) -> Result<()> {
         unsafe {
             let old = self.ctx.GetTarget()?;
             let list = self.ctx.CreateCommandList()?;

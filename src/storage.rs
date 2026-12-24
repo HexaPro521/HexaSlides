@@ -1,7 +1,10 @@
 //! Native files: a zip with `document.json` and the pictures it uses. Also settings and recovery.
 use crate::model::*;
 use serde::{Deserialize, Serialize};
-use std::fs::{self, File};
+#[cfg(not(target_arch = "wasm32"))]
+use std::fs;
+#[cfg(not(target_arch = "wasm32"))]
+use std::fs::File;
 use std::io::{Cursor, Read, Write};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
@@ -107,7 +110,13 @@ pub fn sanitize(doc: &mut Document) {
     }
 }
 
+#[cfg(target_arch = "wasm32")]
+pub fn write_atomic(path: &Path, bytes: &[u8]) -> Res<()> {
+    crate::web::save_file(path, bytes);
+    Ok(())
+}
 /// Writes next to the target first, so that a crash never leaves half a file behind.
+#[cfg(not(target_arch = "wasm32"))]
 pub fn write_atomic(path: &Path, bytes: &[u8]) -> Res<()> {
     let mut tmp = path.as_os_str().to_owned();
     tmp.push(".tmp");
@@ -124,7 +133,11 @@ pub fn ext_of(p: &Path) -> String {
 }
 
 pub fn load(path: &Path) -> Res<Document> {
-    let bytes = fs::read(path).map_err(|e| format!("Could not open {}: {e}", path.display()))?;
+    #[cfg(target_arch = "wasm32")]
+    let read = crate::web::take(path).ok_or("the page no longer has it");
+    #[cfg(not(target_arch = "wasm32"))]
+    let read = fs::read(path);
+    let bytes = read.map_err(|e| format!("Could not open {}: {e}", path.display()))?;
     match ext_of(path).as_str() {
         "pptx" | "ppsx" | "potx" | "pptm" => crate::pptx_read::read(&bytes),
         _ => from_bytes(&bytes),
@@ -154,11 +167,13 @@ impl Default for Settings {
 }
 
 /// Folders for settings, and for data that belongs to this computer only.
+#[cfg(not(target_arch = "wasm32"))]
 #[derive(Clone, Copy)]
 enum Place {
     Settings,
     Local,
 }
+#[cfg(not(target_arch = "wasm32"))]
 fn app_dir(place: Place) -> Option<PathBuf> {
     let var = |n: &str| std::env::var_os(n).filter(|v| !v.is_empty()).map(PathBuf::from);
     let d = if cfg!(windows) {
@@ -174,10 +189,20 @@ fn app_dir(place: Place) -> Option<PathBuf> {
 }
 impl Settings {
     pub fn load() -> Self {
+        #[cfg(target_arch = "wasm32")]
+        return crate::web::load_settings();
+        #[cfg(not(target_arch = "wasm32"))]
+        Self::read()
+    }
+    #[cfg(not(target_arch = "wasm32"))]
+    fn read() -> Self {
         let read = || serde_json::from_slice(&fs::read(app_dir(Place::Settings)?.join("settings.json")).ok()?).ok();
         read().unwrap_or_default()
     }
     pub fn save(&self) {
+        #[cfg(target_arch = "wasm32")]
+        crate::web::save_settings(self);
+        #[cfg(not(target_arch = "wasm32"))]
         if let (Some(d), Ok(j)) = (app_dir(Place::Settings), serde_json::to_vec_pretty(self)) {
             let _ = write_atomic(&d.join("settings.json"), &j);
         }
@@ -189,12 +214,17 @@ impl Settings {
     }
 }
 
+#[cfg(target_arch = "wasm32")]
+pub use crate::web::Recovery;
+
 /// Autosaved copy of unsaved work. The lock file tells a crashed instance from a running one.
+#[cfg(not(target_arch = "wasm32"))]
 pub struct Recovery {
     path: PathBuf,
     lock_path: PathBuf,
     _lock: File,
 }
+#[cfg(not(target_arch = "wasm32"))]
 impl Recovery {
     pub fn start() -> Option<Self> {
         let dir = app_dir(Place::Local)?;
@@ -218,6 +248,9 @@ impl Recovery {
     pub fn clear(&self) {
         let _ = fs::remove_file(&self.path);
     }
+    pub fn discard(path: &Path) {
+        let _ = fs::remove_file(path);
+    }
     /// Files left behind by instances that are no longer running.
     pub fn orphans() -> Vec<PathBuf> {
         let Some(dir) = app_dir(Place::Local) else { return vec![] };
@@ -240,6 +273,7 @@ impl Recovery {
         out
     }
 }
+#[cfg(not(target_arch = "wasm32"))]
 impl Drop for Recovery {
     fn drop(&mut self) {
         self.clear();

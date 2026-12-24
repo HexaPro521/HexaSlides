@@ -11,10 +11,25 @@ fn rgb(r: &mut Renderer, doc: &Document, i: usize, width: u32) -> Res<image::Rgb
     image::RgbImage::from_raw(w, h, px).ok_or_else(|| "Bad picture size".into())
 }
 
-pub fn png(r: &mut Renderer, doc: &Document, i: usize, width: u32, path: &Path) -> Res<()> {
+fn png_bytes(r: &mut Renderer, doc: &Document, i: usize, width: u32) -> Res<Vec<u8>> {
     let mut out = std::io::Cursor::new(vec![]);
     rgb(r, doc, i, width)?.write_to(&mut out, image::ImageFormat::Png).map_err(|e| e.to_string())?;
-    write_atomic(path, out.get_ref())
+    Ok(out.into_inner())
+}
+pub fn png(r: &mut Renderer, doc: &Document, i: usize, width: u32, path: &Path) -> Res<()> {
+    write_atomic(path, &png_bytes(r, doc, i, width)?)
+}
+
+/// The same for places without folders: a zip file with every visible slide.
+pub fn png_zip(r: &mut Renderer, doc: &Document, width: u32) -> Res<Vec<u8>> {
+    use std::io::Write;
+    let mut z = zip::ZipWriter::new(std::io::Cursor::new(vec![]));
+    let stored = zip::write::SimpleFileOptions::default().compression_method(zip::CompressionMethod::Stored);
+    for i in visible(doc) {
+        z.start_file(format!("slide-{:02}.png", i + 1), stored).map_err(|e| e.to_string())?;
+        z.write_all(&png_bytes(r, doc, i, width)?).map_err(|e| e.to_string())?;
+    }
+    Ok(z.finish().map_err(|e| e.to_string())?.into_inner())
 }
 
 /// Writes every visible slide as `slide-01.png`... into a folder.

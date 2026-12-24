@@ -1,6 +1,6 @@
 //! Draws slides. The canvas, thumbnails, slide show, picture export and PDF export all go
-//! through `Renderer::draw_slide`, which uses one of two engines: Direct2D on Windows, and Skia
-//! everywhere else (or on Windows with the `skia` feature, to compare the two).
+//! through `Renderer::draw_slide`, which uses one of three engines: Direct2D on Windows, the
+//! canvas of the browser in the web version, and Skia everywhere else (or on Windows with the `skia` feature, to compare the two).
 use crate::geom;
 use crate::layouts;
 use crate::model::*;
@@ -10,14 +10,19 @@ use std::collections::{HashMap, HashSet};
 #[cfg(not(portable))]
 #[path = "d2d.rs"]
 mod gfx;
-#[cfg(portable)]
+#[cfg(all(portable, not(target_arch = "wasm32")))]
 #[path = "skia.rs"]
+mod gfx;
+#[cfg(target_arch = "wasm32")]
+#[path = "web.rs"]
 mod gfx;
 
 mod shown;
 
 pub use gfx::{Error, pdf};
-pub use shown::{Shown, best_adapter};
+pub use shown::Shown;
+#[cfg(not(target_arch = "wasm32"))]
+pub use shown::best_adapter;
 use gfx::{Gfx, Image, Path};
 type Result<T> = std::result::Result<T, Error>;
 
@@ -327,7 +332,7 @@ impl Renderer {
             return self.draw_content(doc, index, e, opts);
         }
         // Shadows, transparency and clipping apply to the element as a whole, so record it first.
-        self.g.begin_group()?;
+        self.g.begin_group(&world)?;
         self.world = Mat::ID;
         let drawn = self.draw_content(doc, index, e, opts);
         self.world = world;

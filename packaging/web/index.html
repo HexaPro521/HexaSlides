@@ -1,0 +1,31 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>HexaSlides</title>
+<meta name="description" content="A presentation editor in your browser. Opens and saves PowerPoint files; your slides never leave your computer.">
+<link rel="icon" href="icon.png">
+<style>
+  html, body { margin: 0; height: 100%; overflow: hidden; background: #fafbfd; font: 16px/1.5 system-ui, sans-serif; color: #343a48; }
+  #app { position: absolute; inset: 0; width: 100%; height: 100%; touch-action: none; outline: none; }
+  #loading { position: absolute; inset: 0; display: grid; place-content: center; justify-items: center; text-align: center; padding: 24px; pointer-events: none; }
+  #loading img { width: 72px; height: 72px; }
+</style>
+</head>
+<body>
+<canvas id="app"></canvas>
+<div id="loading"><img src="icon.png" alt=""><p>Starting HexaSlides…</p></div>
+<script type="module">
+  const say = (t) => { const p = document.querySelector("#loading p"); if (p) p.textContent = t; };
+  try {
+    const { default: init } = await import("./hexaslides.js");
+    await init();
+  } catch (e) {
+    console.error(e);
+    say("HexaSlides could not start. It needs an up-to-date version of Chrome, Edge, Firefox or Safari.");
+  }
+</script>
+<noscript>HexaSlides needs JavaScript.</noscript>
+</body>
+</html>

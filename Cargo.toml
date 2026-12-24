@@ -17,8 +17,6 @@ path = "src/main.rs"
 eframe = "0.38.1"
 serde = { version = "1", features = ["derive", "rc"] }
 serde_json = "1"
-rfd = "0.18.0"
-arboard = "3.7.0"
 roxmltree = "0.21"
 image = { version = "0.25.10", default-features = false, features = ["png", "jpeg", "gif", "bmp", "webp"] }
 zip = { version = "9.10.1", default-features = false, features = ["deflate"] }
@@ -27,7 +25,20 @@ zip = { version = "9.10.1", default-features = false, features = ["deflate"] }
 # Draw with Skia on Windows too, to compare it with Direct2D.
 skia = ["dep:skia-safe", "dep:ash"]
 
-[target.'cfg(all(not(windows), not(target_os = "macos")))'.dependencies]
+[target.'cfg(not(target_arch = "wasm32"))'.dependencies]
+rfd = "0.18.0"
+arboard = "3.7.0"
+
+[target.'cfg(target_arch = "wasm32")'.dependencies]
+js-sys = "0.3"
+unicode-bidi = "0.3"
+unicode-linebreak = "0.1"
+unicode-segmentation = "1"
+wasm-bindgen = "0.2"
+wasm-bindgen-futures = "0.4"
+web-sys = { version = "0.3", features = ["CanvasGradient", "CanvasRenderingContext2d", "CanvasWindingRule", "Document", "HtmlCanvasElement", "ImageData", "Path2d", "TextMetrics", "Window"] }
+
+[target.'cfg(all(not(windows), not(target_os = "macos"), not(target_arch = "wasm32")))'.dependencies]
 skia-safe = { version = "0.159.0", features = ["textlayout", "ganesh", "vulkan"] }
 ash = "0.38"
 
@@ -78,3 +89,12 @@ opt-level = 2
 [profile.release]
 lto = "thin"
 strip = true
+
+# The web version, which has to be downloaded each time it changes.
+[profile.web]
+inherits = "release"
+opt-level = "s"
+lto = "fat"
+codegen-units = 1
+# wasm-bindgen has to see which features are used.
+strip = false

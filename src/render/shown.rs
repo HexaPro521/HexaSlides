@@ -1,6 +1,7 @@
 //! Pictures of slides for the window. When the window's graphics device can be shared, slides
 //! are drawn straight into textures that the window shows, and never leave graphics memory:
-//! with DirectX 12 on Windows, Metal on macOS and Vulkan on Linux. Otherwise they are drawn
+//! with DirectX 12 on Windows, Metal on macOS and Vulkan on Linux. In a browser the chip copies
+//! them from a canvas. Otherwise they are drawn
 //! apart and copied over.
 use super::{Opts, Renderer, Result, View, gfx};
 use crate::model::Document;
@@ -13,6 +14,7 @@ use std::sync::{Arc, Mutex};
 #[derive(Default)]
 struct Old {
     ids: Vec<TextureId>,
+    #[cfg(not(target_arch = "wasm32"))]
     textures: Vec<wgpu::Texture>,
 }
 type Trash = Arc<Mutex<Old>>;
@@ -30,10 +32,15 @@ enum Kind {
 /// A texture and the engine's hold on it.
 struct Canvas {
     target: Option<gfx::Target>,
+    #[cfg(not(target_arch = "wasm32"))]
     texture: wgpu::Texture,
+    #[cfg(not(target_arch = "wasm32"))]
     queue: wgpu::Queue,
+    #[cfg(not(target_arch = "wasm32"))]
     trash: Trash,
 }
+// A browser looks after this itself.
+#[cfg(not(target_arch = "wasm32"))]
 impl Drop for Canvas {
     fn drop(&mut self) {
         // The chip may still be drawing into the texture. wgpu only knows about its own work, so
@@ -153,12 +160,15 @@ impl Renderer {
             })],
             ..Default::default()
         });
-        let read = wgpu::TextureTransition { texture: &texture, selector: None, state: wgpu::TextureUses::RESOURCE };
-        e.transition_resources(std::iter::empty(), std::iter::once(read));
+        #[cfg(not(target_arch = "wasm32"))]
+        e.transition_resources(std::iter::empty(), std::iter::once(wgpu::TextureTransition { texture: &texture, selector: None, state: wgpu::TextureUses::RESOURCE }));
         state.queue.submit([e.finish()]);
 
         let target = Some(self.g.target(&texture, size)?);
+        #[cfg(not(target_arch = "wasm32"))]
         let on = Canvas { target, texture, queue: state.queue.clone(), trash: trash.clone() };
+        #[cfg(target_arch = "wasm32")]
+        let on = Canvas { target };
         let filter = if smooth { wgpu::FilterMode::Linear } else { wgpu::FilterMode::Nearest };
         let mut r = state.renderer.write();
         let id = match to.take() {
@@ -173,6 +183,7 @@ impl Renderer {
     }
 }
 
+#[cfg(not(target_arch = "wasm32"))]
 /// The system's own graphics interface first, then the fastest chip.
 pub fn best_adapter(adapters: &[wgpu::Adapter], surface: Option<&wgpu::Surface<'_>>) -> std::result::Result<wgpu::Adapter, String> {
     use wgpu::{Backend as B, DeviceType as D};

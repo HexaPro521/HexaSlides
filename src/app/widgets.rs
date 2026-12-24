@@ -80,8 +80,15 @@ pub mod icon {
 }
 
 /// Names of keys as this system shows them.
+/// Whether this computer is a Mac, also when seen from a browser.
+pub fn mac() -> bool {
+    #[cfg(target_arch = "wasm32")]
+    return crate::web::is_mac();
+    #[cfg(not(target_arch = "wasm32"))]
+    cfg!(target_os = "macos")
+}
 pub fn keys(s: &str) -> String {
-    if cfg!(target_os = "macos") { s.replace("Ctrl", "⌘").replace("Shift", "⇧").replace("Alt", "⌥").replace("⌘+", "⌘").replace("⇧+", "⇧").replace("⌥+", "⌥") } else { s.into() }
+    if mac() { s.replace("Ctrl", "⌘").replace("Shift", "⇧").replace("Alt", "⌥").replace("⌘+", "⌘").replace("⇧+", "⇧").replace("⌥+", "⌥") } else { s.into() }
 }
 
 pub fn icons() -> FontFamily {

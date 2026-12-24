@@ -12,3 +12,5 @@ pub mod pptx_write;
 pub mod render;
 pub mod storage;
 pub mod textedit;
+#[cfg(target_arch = "wasm32")]
+pub mod web;

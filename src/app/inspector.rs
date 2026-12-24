@@ -290,6 +290,7 @@ impl App {
                 color_req(ui, &format!("{id} colour"), c, &theme);
             }
         });
+        let mut ask = false;
         if kind != now {
             let c = match f {
                 Fill::Solid(c) => *c,
@@ -300,7 +301,7 @@ impl App {
                 0 => *f = Fill::None,
                 1 => *f = Fill::Solid(c),
                 2 => *f = Fill::Gradient { stops: vec![(0.0, c), (1.0, c.shade(if c.shade > 0.3 { 0.0 } else { 0.6 }))], angle: 90.0, radial: false },
-                _ => self.pick_fill(f),
+                _ => ask = true,
             }
         }
         match f {
@@ -319,16 +320,17 @@ impl App {
             }
             Fill::Picture(_) => {
                 row(ui, "", |ui| {
-                    if ui.button("Choose picture...").clicked() {
-                        self.pick_fill(f);
-                    }
+                    ask |= ui.button("Choose picture...").clicked();
                 });
             }
             _ => {}
         }
+        self.pick_fill(ui, id, f, ask);
     }
-    fn pick_fill(&mut self, f: &mut Fill) {
-        if let Some((k, ..)) = self.pick_image().and_then(|b| self.import_image(b)) {
+    /// Asks for a picture when `clicked`. In a browser the answer comes in a later frame.
+    fn pick_fill(&mut self, ui: &Ui, id: &str, f: &mut Fill, clicked: bool) {
+        let place = egui::Id::unique((id, &self.sel, self.cur, "picture"));
+        if let Some((k, ..)) = self.pick_image(ui.ctx(), Some(place), clicked).and_then(|b| self.import_image(b)) {
             *f = Fill::Picture(k);
         }
     }
@@ -435,10 +437,10 @@ impl App {
         }
         self.stroke_editor(ui, &mut p.stroke, "Outline");
         ui.horizontal(|ui| {
-            if ui.button("Replace...").clicked() {
-                if let Some((k, ..)) = self.pick_image().and_then(|b| self.import_image(b)) {
-                    p.media = k;
-                }
+            let clicked = ui.button("Replace...").clicked();
+            let place = egui::Id::unique(("replace", &self.sel, self.cur));
+            if let Some((k, ..)) = self.pick_image(ui.ctx(), Some(place), clicked).and_then(|b| self.import_image(b)) {
+                p.media = k;
             }
             if ui.button("Original proportions").clicked() {
                 let size = self.doc.media.get(&p.media).and_then(|b| crate::render::decode(b)).map(|i| i.dimensions());
@@ -605,8 +607,9 @@ impl App {
                 }
             });
         });
-        if ui.button("Paste data from a spreadsheet").on_hover_text("Copy cells including headings in Excel, then press this").clicked() {
-            match arboard::Clipboard::new().and_then(|mut b| b.get_text()).ok().and_then(|t| parse_table(&t)) {
+        let clicked = ui.button("Paste data from a spreadsheet").on_hover_text("Copy cells including headings in Excel, then press this").clicked();
+        if let Some(t) = self.clipboard_text(ui.ctx(), clicked) {
+            match parse_table(&t) {
                 Some((cats, series)) => (c.cats, c.series) = (cats, series),
                 None => self.toast(ui.ctx(), "The clipboard holds no table"),
             }

@@ -1,6 +1,8 @@
 //! Menus, toolbar, slide list, slide sorter, notes, status bar and dialogs.
 use super::widgets::{self, BLUE, Named, glyph, icon, tool, tool_menu};
-use super::{After, App, Cmd, Dialog, Thumb, Tool};
+#[cfg(not(target_arch = "wasm32"))]
+use super::After;
+use super::{App, Cmd, Dialog, Thumb, Tool};
 use crate::layouts::LAYOUTS;
 use crate::model::*;
 use crate::render::{Opts, View};
@@ -31,6 +33,9 @@ const SHORTCUTS: &[(&str, &str)] = &[
     ("Ctrl+F", "Find and replace"),
     ("Ctrl+Shift+E", "Export PDF"),
 ];
+
+/// Whether this is the version that runs in a browser.
+const WEB: bool = cfg!(target_arch = "wasm32");
 
 impl App {
     pub(super) fn panels(&mut self, ui: &mut Ui) {
@@ -74,8 +79,10 @@ impl App {
         egui::MenuBar::new().ui(ui, |ui| {
             ui.menu_button("File", |ui| {
                 ui.set_min_width(230.0);
-                self.item(ui, "New", "Ctrl+N", true, New);
+                // Browsers keep this shortcut to themselves.
+                self.item(ui, "New", if WEB { "" } else { "Ctrl+N" }, true, New);
                 self.item(ui, "Open...", "Ctrl+O", true, Open);
+                #[cfg(not(target_arch = "wasm32"))]
                 ui.menu_button("Open recent", |ui| {
                     if self.settings.recent.is_empty() {
                         ui.weak("Nothing here yet");
@@ -95,8 +102,10 @@ impl App {
                 self.item(ui, "Export PDF...", "Ctrl+Shift+E", true, ExportPdf);
                 self.item(ui, "Export slides as pictures...", "", true, ExportPng);
                 self.item(ui, "Insert slides from file...", "", true, InsertSlides);
-                ui.separator();
-                self.item(ui, "Exit", "Ctrl+Q", true, Quit);
+                if !WEB {
+                    ui.separator();
+                    self.item(ui, "Exit", "Ctrl+Q", true, Quit);
+                }
             });
             ui.menu_button("Edit", |ui| {
                 ui.set_min_width(200.0);
@@ -615,7 +624,7 @@ impl App {
                 }
                 Dialog::Recover(files) => {
                     ui.heading("Recover unsaved work?");
-                    ui.label("HexaSlides did not close properly last time. An automatic copy of your work was kept.");
+                    ui.label(if WEB { "Your last presentation was closed before it was saved. This browser kept a copy." } else { "HexaSlides did not close properly last time. An automatic copy of your work was kept." });
                     ui.add_space(8.0);
                     ui.horizontal(|ui| {
                         if ui.add(egui::Button::new(RichText::new("Recover").color(Color32::WHITE)).fill(BLUE)).clicked() {
@@ -624,10 +633,12 @@ impl App {
                         }
                         if ui.button("Discard").clicked() {
                             self.dialog = None;
-                            files.iter().for_each(|f| drop(std::fs::remove_file(f)));
+                            files.iter().for_each(|f| crate::storage::Recovery::discard(f));
                         }
                     });
                 }
+                #[cfg(target_arch = "wasm32")]
+                Dialog::SaveAs(name) => self.save_as(ui, name),
                 Dialog::Error(e) => {
                     ui.heading("Something went wrong");
                     ui.label(e);
@@ -697,7 +708,7 @@ impl App {
             r.write(&self.doc);
         }
         if self.dialog.is_none() {
-            files.iter().for_each(|f| drop(std::fs::remove_file(f)));
+            files.iter().for_each(|f| crate::storage::Recovery::discard(f));
         }
     }
 }

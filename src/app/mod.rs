@@ -1,6 +1,7 @@
 //! Application state and commands. Each frame shows the panels, then `commit` compares the
 //! document with its last known state and records an undo step if anything changed.
 mod canvas;
+mod files;
 mod inspector;
 mod panels;
 mod show;
@@ -57,6 +58,9 @@ pub enum Dialog {
     Shortcuts,
     About,
     Error(String),
+    /// Asks for a name and a kind of file.
+    #[cfg(target_arch = "wasm32")]
+    SaveAs(String),
     Recover(Vec<PathBuf>),
 }
 
@@ -171,9 +175,11 @@ impl App {
             eframe::wgpu::Backend::Dx12 => "DirectX 12",
             eframe::wgpu::Backend::Vulkan => "Vulkan",
             eframe::wgpu::Backend::Metal => "Metal",
+            eframe::wgpu::Backend::BrowserWebGpu => "WebGPU",
+            _ if cfg!(target_arch = "wasm32") => "WebGL",
             _ => "OpenGL",
         };
-        self.graphics = format!("{api} on {}{}", i.name, if direct { "" } else { ", slides copied" });
+        self.graphics = format!("{api}{}{}{}", if i.name.is_empty() { "" } else { " on " }, i.name, if direct { "" } else { ", slides copied" });
     }
     /// Whether slides are drawn in place.
     pub fn is_shared(&self) -> bool {
@@ -429,17 +435,6 @@ impl App {
             }
         }
     }
-    fn save(&mut self, ask: bool) -> bool {
-        let target = match &self.path {
-            Some(p) if !ask && matches!(storage::ext_of(p).as_str(), "hexa" | "pptx") => Some(p.clone()),
-            _ => rfd::FileDialog::new()
-                .add_filter("HexaSlides presentation", &[storage::EXT])
-                .add_filter("PowerPoint presentation", &["pptx"])
-                .set_file_name(format!("{}.{}", self.file_stem(), storage::EXT))
-                .save_file(),
-        };
-        target.is_some_and(|p| self.save_to(&p))
-    }
     fn file_stem(&self) -> String {
         match &self.path {
             Some(p) => p.file_stem().map(|s| s.to_string_lossy().into_owned()).unwrap_or_default(),
@@ -463,12 +458,7 @@ impl App {
             }
             After::New => self.replace_doc(Document::starter(), None),
             After::Open(Some(p)) => self.open_path(&p),
-            After::Open(None) => {
-                let p = rfd::FileDialog::new().add_filter("Presentations", &[storage::EXT, "pptx", "ppsx", "potx", "pptm"]).pick_file();
-                if let Some(p) = p {
-                    self.open_path(&p);
-                }
-            }
+            After::Open(None) => self.pick_presentation(ctx),
         }
     }
 
@@ -531,17 +521,6 @@ impl App {
         self.add(e);
         true
     }
-    fn pick_image(&mut self) -> Option<Vec<u8>> {
-        let p = rfd::FileDialog::new().add_filter("Pictures", &["png", "jpg", "jpeg", "gif", "bmp", "webp"]).pick_file()?;
-        match std::fs::read(&p) {
-            Ok(b) => Some(b),
-            Err(e) => {
-                self.fail(format!("Could not read {}: {e}", p.display()));
-                None
-            }
-        }
-    }
-
     // ---------- elements ----------
 
     pub fn add(&mut self, e: Element) {
@@ -952,37 +931,13 @@ impl App {
                     self.toast(ctx, "Saved");
                 }
             }
-            ExportPdf => {
-                let name = format!("{}.pdf", self.file_stem());
-                if let Some(p) = rfd::FileDialog::new().add_filter("PDF", &["pdf"]).set_file_name(name).save_file() {
-                    match crate::export::pdf(&mut self.r, &self.doc, &p) {
-                        Ok(true) => self.toast(ctx, "PDF exported"),
-                        Ok(false) => self.toast(ctx, "PDF exported as pictures, because \"Microsoft Print to PDF\" is not available"),
-                        Err(e) => self.fail(e),
-                    }
-                }
-            }
-            ExportPng => {
-                if let Some(d) = rfd::FileDialog::new().set_title("Choose a folder for the pictures").pick_folder() {
-                    let dir = d.join(format!("{} slides", self.file_stem()));
-                    match crate::export::all_png(&mut self.r, &self.doc, 1920, &dir) {
-                        Ok(v) => self.toast(ctx, format!("{} pictures saved in {}", v.len(), dir.display())),
-                        Err(e) => self.fail(e),
-                    }
-                }
-            }
-            InsertSlides => {
-                if let Some(p) = rfd::FileDialog::new().add_filter("Presentations", &[storage::EXT, "pptx"]).pick_file() {
-                    match storage::load(&p) {
-                        Ok(d) => self.insert_slides_from(&d),
-                        Err(e) => self.fail(e),
-                    }
-                }
-            }
+            ExportPdf => self.export_pdf(ctx),
+            ExportPng => self.export_png(ctx),
+            InsertSlides => self.pick_slides(ctx),
             Undo => self.step(true),
             Redo => self.step(false),
             Cut | Copy => self.copy(ctx, cmd == Cut),
-            Paste => ctx.send_viewport_cmd(egui::ViewportCommand::RequestPaste),
+            Paste => self.request_paste(ctx),
             Duplicate if self.slides_focused || (self.sel.is_empty() && self.edit.is_none()) => self.run(DuplicateSlide, ctx),
             Duplicate => {
                 let mut els: Vec<Element> = self.selected().cloned().collect();
@@ -1119,10 +1074,8 @@ impl App {
             Shortcuts => self.dialog = Some(Dialog::Shortcuts),
             About => self.dialog = Some(Dialog::About),
             InsertImage => {
-                if let Some(b) = self.pick_image() {
-                    if !self.insert_image(b) {
-                        self.fail("This picture format can't be read. Use PNG, JPEG, GIF, BMP or WebP.".into());
-                    }
+                if let Some(b) = self.pick_image(ctx, None, true) {
+                    self.insert_or_fail(b);
                 }
             }
             InsertTable => self.insert_table(3, 3),
@@ -1146,7 +1099,7 @@ impl App {
         const CA: Modifiers = Modifiers::COMMAND.plus(Modifiers::ALT);
         const N: Modifiers = Modifiers::NONE;
         let typing = self.typing_elsewhere(ctx);
-        if cfg!(target_os = "macos") {
+        if widgets::mac() {
             // Function keys are awkward to reach on a Mac.
             if ctx.input_mut(|i| i.consume_key(CS, Key::Enter)) {
                 self.run(PlayStart, ctx);
@@ -1203,20 +1156,6 @@ impl App {
         self.dialog.is_some() || ctx.memory(|m| m.focused().is_some_and(|f| f != canvas::id()))
     }
 
-    fn dropped_files(&mut self, ctx: &egui::Context) {
-        let files = ctx.input(|i| i.raw.dropped_files.clone());
-        for f in files {
-            let p = f.path().to_path_buf();
-            match storage::ext_of(&p).as_str() {
-                "hexa" | "pptx" | "ppsx" | "potx" | "pptm" => self.guarded(ctx, After::Open(Some(p))),
-                _ => match std::fs::read(&p).is_ok_and(|b| self.insert_image(b)) {
-                    true => {}
-                    false => self.fail(format!("{} is neither a presentation nor a picture HexaSlides can read.", p.display())),
-                },
-            }
-        }
-    }
-
     fn autosave(&mut self, ctx: &egui::Context) {
         let now = ctx.input(|i| i.time);
         if self.dirty && now - self.last_autosave > 30.0 {
@@ -1233,7 +1172,11 @@ impl App {
     fn window_title(&mut self, ctx: &egui::Context) {
         let name = self.path.as_ref().and_then(|p| p.file_name()).map_or("Untitled".into(), |n| n.to_string_lossy().into_owned());
         let t = format!("{}{name} - HexaSlides", if self.dirty { "• " } else { "" });
+        #[cfg(target_arch = "wasm32")]
+        crate::web::unsaved(self.dirty);
         if t != self.title {
+            #[cfg(target_arch = "wasm32")]
+            crate::web::set_title(&t);
             ctx.send_viewport_cmd(egui::ViewportCommand::Title(t.clone()));
             self.title = t;
         }
@@ -1256,6 +1199,9 @@ impl eframe::App for App {
     fn ui(&mut self, ui: &mut egui::Ui, frame: &mut eframe::Frame) {
         self.r.tidy();
         let ctx = ui.ctx().clone();
+        #[cfg(target_arch = "wasm32")]
+        let _ = frame;
+        #[cfg(not(target_arch = "wasm32"))]
         if let Some(w) = frame.winit_window() {
             // Monitors other than the one this window is on.
             let here = w.current_monitor();
@@ -1277,7 +1223,7 @@ impl eframe::App for App {
             self.show_frame(ui);
             return;
         }
-        self.dropped_files(&ctx);
+        self.incoming_files(&ctx);
         self.shortcuts(&ctx);
         self.panels(ui);
         self.dialogs(&ctx);

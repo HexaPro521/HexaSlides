@@ -35,6 +35,9 @@ pub struct Show {
     typed: String,
     pointer_moved: f64,
     seen: bool,
+    /// Whether the browser was showing the page full screen.
+    #[cfg(target_arch = "wasm32")]
+    full: bool,
 }
 
 /// State of every animated element at a moment `t` seconds into a step.
@@ -149,11 +152,17 @@ impl App {
             typed: String::new(),
             pointer_moved: now,
             seen: false,
+            #[cfg(target_arch = "wasm32")]
+            full: false,
         });
+        #[cfg(target_arch = "wasm32")]
+        crate::web::fullscreen(!windowed);
         ctx.request_repaint();
     }
     pub fn end_show(&mut self, ctx: &egui::Context) {
         if let Some(s) = self.show.take() {
+            #[cfg(target_arch = "wasm32")]
+            crate::web::fullscreen(false);
             self.go(s.cur);
             ctx.send_viewport_cmd(ViewportCommand::Focus);
             ctx.request_repaint();
@@ -217,6 +226,15 @@ impl App {
 
     pub(super) fn show_frame(&mut self, ui: &mut Ui) {
         let ctx = ui.ctx().clone();
+        #[cfg(target_arch = "wasm32")]
+        {
+            // Browsers use Esc to leave full screen without telling the page about the key.
+            let full = crate::web::is_fullscreen();
+            let s = self.show.as_mut().unwrap();
+            if std::mem::replace(&mut s.full, full) && !full {
+                return self.end_show(&ctx);
+            }
+        }
         let s = self.show.as_ref().unwrap();
         let (presenter, windowed) = (s.presenter, s.windowed);
         if presenter {

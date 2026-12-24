@@ -1016,7 +1016,7 @@ impl App {
             app.type_text("");
         };
         // Word by word is Option on a Mac, where Command goes to the ends of lines and texts.
-        let mac = cfg!(target_os = "macos");
+        let mac = super::widgets::mac();
         let word = if mac { m.alt } else { m.command };
         let key = match key {
             Key::ArrowLeft if mac && m.command => Key::Home,
