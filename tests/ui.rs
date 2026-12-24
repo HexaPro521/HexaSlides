@@ -10,10 +10,16 @@ type H<'a> = Harness<'a, App>;
 /// Stands in for the system fonts that eframe finds when running for real.
 fn system_font(r: &egui::epaint::text::FallbackRequest<'_>) -> Option<egui::epaint::text::FontInsert> {
     let cjk = r.cluster.chars().next()? > '\u{2E80}';
-    let files: [&str; 3] = if cjk {
-        ["C:/Windows/Fonts/msyh.ttc", "/usr/share/fonts/opentype/noto/NotoSansCJK-Regular.ttc", "/System/Library/Fonts/PingFang.ttc"]
+    let files: &[&str] = if cjk {
+        &[
+            "C:/Windows/Fonts/msyh.ttc",
+            "/usr/share/fonts/opentype/noto/NotoSansCJK-Regular.ttc",
+            "/System/Library/Fonts/Hiragino Sans GB.ttc",
+            "/System/Library/Fonts/STHeiti Light.ttc",
+            "/System/Library/Fonts/Supplemental/Arial Unicode.ttf",
+        ]
     } else {
-        ["C:/Windows/Fonts/seguisym.ttf", "/usr/share/fonts/truetype/dejavu/DejaVuSans.ttf", "/System/Library/Fonts/Apple Symbols.ttf"]
+        &["C:/Windows/Fonts/seguisym.ttf", "/usr/share/fonts/truetype/dejavu/DejaVuSans.ttf", "/System/Library/Fonts/Apple Symbols.ttf"]
     };
     let (file, data) = files.iter().find_map(|f| Some((*f, std::fs::read(f).ok()?)))?;
     Some(egui::epaint::text::FontInsert::new(file, egui::FontData::from_owned(data), vec![]))
@@ -148,7 +154,9 @@ fn typing_and_formatting() {
     assert_eq!(text(&h), "Hello world");
     let ctrl = Modifiers::COMMAND;
     let one_line = h.state().slide().elements[0].h;
-    key(&mut h, ctrl | Modifiers::SHIFT, Key::ArrowLeft);
+    // Macs move by words with Option.
+    let word = if cfg!(target_os = "macos") { Modifiers::ALT } else { ctrl };
+    key(&mut h, word | Modifiers::SHIFT, Key::ArrowLeft);
     key(&mut h, ctrl, Key::B);
     let runs = h.state().slide().elements[0].text(None).unwrap().paras[0].runs.clone();
     assert_eq!(runs.iter().map(|r| (r.text.as_str(), r.style.bold)).collect::<Vec<_>>(), [("Hello ", false), ("world", true)]);
