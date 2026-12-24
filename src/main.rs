@@ -66,6 +66,9 @@ fn main() {
         Ok(Box::new(app))
     }));
     if let Err(e) = run {
+        // On Linux the box below needs a helper program that may be missing.
+        eprintln!("HexaSlides could not start: {e}");
         rfd::MessageDialog::new().set_level(rfd::MessageLevel::Error).set_title("HexaSlides").set_description(format!("HexaSlides could not start.\n\n{e}")).show();
+        std::process::exit(1);
     }
 }

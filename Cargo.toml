@@ -79,6 +79,11 @@ egui_kittest = { version = "0.38.1", features = ["eframe", "wgpu"] }
 [build-dependencies]
 winresource = "0.1"
 
+# A copy of wgpu-hal 30.0.2 with one fix, in src/dx12/pipeline_desc.rs: without it, 32-bit
+# Windows programs can't draw with DirectX 12. Drop it once wgpu has fixed this itself.
+[patch.crates-io]
+wgpu-hal = { path = "vendor/wgpu-hal" }
+
 [profile.dev]
 opt-level = 1
 debug = "line-tables-only"

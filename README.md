@@ -18,6 +18,12 @@ On Linux, building needs `libfontconfig1-dev` and `libfreetype-dev`. Fonts that 
 names but the computer lacks are replaced by similar ones; installing Carlito, Caladea and
 Liberation keeps the line breaks of Calibri, Cambria, Arial and Times New Roman.
 
+There are 32-bit versions for Windows (`i686-pc-windows-msvc`) and Linux (`i686` for old PCs with
+SSE2, `armv7` for ARMv7 boards with a 32-bit system, such as the Raspberry Pi 4). The Linux
+ones need Debian 12 or newer, and Vulkan or OpenGL ES 3 from the graphics chip or Mesa's software drivers; `packaging/linux32.sh` builds them there, Skia included. macOS has
+no 32-bit programs any more. `vendor/wgpu-hal` is a copy of that library with a one-line fix that 32-bit
+Windows needs.
+
 Source: `model` (document), `render` (drawing; `d2d` uses Direct2D on Windows, `skia` is for the
 other systems and can be tried on Windows with `--features skia`; `shown` draws in place), `textedit`, `pptx_read`/`pptx_write`,
 `export`, `storage`, and the interface in `app/`.
@@ -36,6 +42,6 @@ It has no second window for the presenter, and exports PDFs as pictures.
 
 To publish a version, create a draft release for its tag (`gh release create v1.0.1 --draft`),
 then push the tag. GitHub builds the programs for all systems and adds them to it. Pushing a branch called
-`try/linux`, `try/macos` or `try/windows` builds and checks one system without a release.
+`try/linux`, `try/linux32`, `try/macos` or `try/windows` builds and checks one system without a release.
 
 The icons outside Windows are from Phosphor (MIT license, `assets/Phosphor-LICENSE.txt`).

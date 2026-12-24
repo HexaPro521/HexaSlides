@@ -1,11 +1,17 @@
 #!/bin/sh
-# Usage: packaging/linux.sh PROGRAM VERSION. Writes a .tar.gz and a .deb to dist/.
+# Usage: packaging/linux.sh PROGRAM VERSION [i686|armv7]. Writes a .tar.gz and a .deb to dist/.
+# Name the processor if the program is for another one than this computer's.
 set -eu
 here=$(dirname "$0")
 exe=$1
 version=$2
-arch=$(uname -m)
-deb=$(dpkg --print-architecture)
+libc=2.35
+case ${3:-} in
+  # The 32-bit ones are built on Debian 12.
+  i686) arch=i686 deb=i386 libc=2.36 ;;
+  armv7) arch=armv7 deb=armhf libc=2.36 ;;
+  *) arch=$(uname -m) deb=$(dpkg --print-architecture) ;;
+esac
 rm -rf dist
 name=HexaSlides-$version-linux-$arch
 mkdir -p "dist/$name"
@@ -27,8 +33,8 @@ Maintainer: HexaSlides <noreply@github.com>
 Section: editors
 Priority: optional
 Installed-Size: $(du -sk "$root/usr" | cut -f1)
-Depends: libc6 (>= 2.35), libstdc++6, libfontconfig1, libfreetype6, libxkbcommon0, libxkbcommon-x11-0, libx11-6, libx11-xcb1, libxcursor1, libxi6, libxrandr2, libwayland-client0, libwayland-egl1, libegl1
-Recommends: mesa-vulkan-drivers, xdg-desktop-portal, fonts-crosextra-carlito, fonts-crosextra-caladea, fonts-liberation, fonts-noto-core
+Depends: libc6 (>= $libc), libstdc++6, libfontconfig1, libfreetype6, libxkbcommon0, libxkbcommon-x11-0, libx11-6, libx11-xcb1, libxcursor1, libxi6, libxrandr2, libwayland-client0, libwayland-egl1, libegl1
+Recommends: mesa-vulkan-drivers, libgl1-mesa-dri, zenity, xdg-desktop-portal, fonts-crosextra-carlito, fonts-crosextra-caladea, fonts-liberation, fonts-noto-core
 Suggests: fonts-noto-cjk, fonts-noto-color-emoji
 Description: Presentation editor
  Edits slides with text, shapes, pictures, tables and charts, gives slide shows,

@@ -1,6 +1,6 @@
 # Pushing a tag such as v1.1.0 builds the program for Windows, Linux and macOS, checks that it
 # runs, and adds it to a draft release of that name. Pushing a branch called try/windows,
-# try/linux or try/macos does the same for one system, without a release.
+# try/linux, try/linux32 or try/macos does the same for one system, without a release.
 name: Release
 on:
   push:
@@ -46,6 +46,11 @@ jobs:
           $n = (Get-ChildItem pictures/*.png).Count
           # The sample has six slides, one of them hidden.
           if ($n -ne 5) { throw "expected 5 pictures, got $n" }
+          # The window has to open and stay open.
+          $p = Start-Process $exe -ArgumentList "tests/sample.pptx" -PassThru
+          $h = $p.Handle
+          if ($p.WaitForExit(15000)) { throw "the window closed with $($p.ExitCode)" }
+          $p.Kill()
       - uses: actions/upload-artifact@v4
         with: { name: "pictures-${{ matrix.name }}", path: pictures, retention-days: 5 }
       - name: Add to the draft release
@@ -102,6 +107,33 @@ jobs:
       - uses: actions/upload-artifact@v4
         if: always()
         with: { name: "${{ matrix.os }}", path: "pictures\ndist", retention-days: 5 }
+      - name: Add to the draft release
+        if: github.ref_type == 'tag'
+        run: gh release upload "$GITHUB_REF_NAME" dist/* --clobber
+
+  # 32-bit programs, built on Debian because Ubuntu no longer has all 32-bit libraries.
+  linux32:
+    if: github.ref_type == 'tag' || github.ref_name == 'try/linux32'
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { name: i686, target: i686-unknown-linux-gnu }
+          - { name: armv7, target: armv7-unknown-linux-gnueabihf }
+    runs-on: ubuntu-latest
+    # Skia has to be compiled too.
+    timeout-minutes: 150
+    env:
+      GH_TOKEN: ${{ github.token }}
+    steps:
+      - uses: actions/checkout@v5
+      - run: docker run --rm -e SETUP=1 -v "$PWD:/hexa" -w /hexa debian:12 bash packaging/linux32.sh ${{ matrix.name }} target
+      - name: Package
+        run: |
+          version=$(sed -n 's/^version = "\(.*\)"/\1/p' Cargo.toml | head -1)
+          sh packaging/linux.sh target/${{ matrix.target }}/release/hexaslides "$version" ${{ matrix.name }}
+      - uses: actions/upload-artifact@v4
+        with: { name: "linux-${{ matrix.name }}", path: dist, retention-days: 5 }
       - name: Add to the draft release
         if: github.ref_type == 'tag'
         run: gh release upload "$GITHUB_REF_NAME" dist/* --clobber

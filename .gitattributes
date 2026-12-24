@@ -5,3 +5,4 @@
 *.ttf binary
 *.sh text eol=lf
 *.desktop text eol=lf
+vendor/** linguist-vendored
