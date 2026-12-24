@@ -3,7 +3,7 @@ use super::widgets::{self, BLUE, Named, glyph, icon, tool, tool_menu};
 use super::{After, App, Cmd, Dialog, Thumb, Tool};
 use crate::layouts::LAYOUTS;
 use crate::model::*;
-use crate::render::Opts;
+use crate::render::{Opts, View};
 use eframe::egui::{self, Color32, FontId, Rect, RichText, Sense, Stroke as Line, Ui, Vec2, pos2, vec2};
 use std::sync::Arc;
 
@@ -322,17 +322,11 @@ impl App {
                 return Some(t.tex.id());
             }
         }
-        let (w, h, px) = self.r.render_slide(&self.doc, i, width, &Opts::default()).ok()?;
-        let img = egui::ColorImage::from_rgba_premultiplied([w as usize, h as usize], &px);
-        let old = self.thumbs.remove(&slide.id);
-        let tex = match old {
-            Some(mut t) => {
-                t.tex.set(img, egui::TextureOptions::LINEAR);
-                t.tex
-            }
-            None => ctx.load_texture("thumb", img, egui::TextureOptions::LINEAR),
-        };
-        let id = tex.id();
+        let scale = width as f32 / self.doc.width;
+        let size = (width, (self.doc.height * scale).round().max(1.0) as u32);
+        let mut tex = self.thumbs.remove(&slide.id).map(|t| t.tex);
+        let id = self.r.show(ctx, &mut tex, &self.doc, i, size, View { scale, x: 0.0, y: 0.0 }, &Opts::default(), true).ok()?;
+        let tex = tex?;
         self.thumbs.insert(slide.id, Thumb { slide, look, width, number: i, tex });
         Some(id)
     }
@@ -660,7 +654,10 @@ impl App {
                 Dialog::About => {
                     ui.heading("HexaSlides");
                     ui.label(format!("Version {}", env!("CARGO_PKG_VERSION")));
-                    ui.label("A presentation editor for Windows, written in Rust.");
+                    ui.label("A presentation editor written in Rust.");
+                    if !self.graphics.is_empty() {
+                        ui.label(format!("Graphics: {}", self.graphics));
+                    }
                     ui.add_space(8.0);
                     if ui.button("Close").clicked() {
                         self.dialog = None;

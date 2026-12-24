@@ -2,7 +2,7 @@
 use super::App;
 use super::widgets::{BLUE, c32, icon, tool};
 use crate::model::*;
-use crate::render::{ElMod, Opts, View};
+use crate::render::{ElMod, Opts, Shown, View};
 use eframe::egui::{self, Color32, Key, Pos2, Rect, RichText, Sense, Stroke as Line, Ui, Vec2, ViewportBuilder, ViewportCommand, ViewportId, pos2, vec2};
 use std::collections::HashMap;
 
@@ -27,9 +27,9 @@ pub struct Show {
     ink: HashMap<Id, Vec<Vec<(f32, f32)>>>,
     drawing: bool,
     /// Texture of the slide, and what it shows.
-    tex: Option<egui::TextureHandle>,
+    tex: Option<Shown>,
     key: Option<(usize, usize, (u32, u32), bool)>,
-    from: Option<egui::TextureHandle>,
+    from: Option<Shown>,
     presenter: bool,
     windowed: bool,
     typed: String,
@@ -304,20 +304,9 @@ impl App {
         }
         let mods = state(&self.doc, &slide, s.step, if t < 0.0 { -1.0 } else { t });
         let view = View { scale: px.0 as f32 / self.doc.width, x: 0.0, y: 0.0 };
-        match self.r.render(&self.doc, s.cur, px.0, px.1, view, &Opts { mods: Some(&mods), ..Default::default() }) {
-            Ok(buf) => {
-                let img = egui::ColorImage::from_rgba_premultiplied([px.0 as usize, px.1 as usize], &buf);
-                match &mut s.tex {
-                    Some(t) => t.set(img, egui::TextureOptions::LINEAR),
-                    None => s.tex = Some(ctx.load_texture("show", img, egui::TextureOptions::LINEAR)),
-                }
-                s.key = Some(key);
-            }
-            Err(_) => {
-                if let Ok(r) = crate::render::Renderer::new() {
-                    self.r = r;
-                }
-            }
+        match self.r.show(ctx, &mut s.tex, &self.doc, s.cur, px, view, &Opts { mods: Some(&mods), ..Default::default() }, true) {
+            Ok(_) => s.key = Some(key),
+            Err(_) => self.r.recover(),
         }
         if !done {
             ctx.request_repaint();

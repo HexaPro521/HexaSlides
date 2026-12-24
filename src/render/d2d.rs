@@ -1,18 +1,22 @@
 //! Drawing with Direct2D and DirectWrite, for Windows.
 use super::{Block, FaceList, Mat, Paint, Shade, Span};
 use crate::model::{Align, Dash, Document, PathCmd};
+use eframe::egui_wgpu::RenderState;
+use eframe::wgpu;
 use std::cell::RefCell;
 use std::collections::HashMap;
 use std::mem::ManuallyDrop;
 use std::path::Path as File;
-use windows::Win32::Foundation::HMODULE;
+use windows::Win32::Foundation::{E_NOINTERFACE, HMODULE};
 use windows::Win32::Graphics::Direct2D::Common::*;
 use windows::Win32::Graphics::Direct2D::*;
 use windows::Win32::Graphics::Direct3D::*;
 use windows::Win32::Graphics::Direct3D11::*;
+use windows::Win32::Graphics::Direct3D11on12::*;
+use windows::Win32::Graphics::Direct3D12::{D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE, D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE};
 use windows::Win32::Graphics::DirectWrite::*;
 use windows::Win32::Graphics::Dxgi::Common::*;
-use windows::Win32::Graphics::Dxgi::IDXGIDevice;
+use windows::Win32::Graphics::Dxgi::{IDXGIDevice, IDXGISurface};
 use windows::Win32::Graphics::Imaging::{CLSID_WICImagingFactory, IWICImagingFactory};
 use windows::Win32::Storage::Xps::Printing::*;
 use windows::Win32::System::Com::*;
@@ -104,7 +108,30 @@ fn range(start: u32, length: u32) -> DWRITE_TEXT_RANGE {
     DWRITE_TEXT_RANGE { startPosition: start, length }
 }
 
+/// Direct2D needs Direct3D 11; this one passes its work on to the window's Direct3D 12.
+struct Link {
+    on12: ID3D11On12Device,
+    ctx: ID3D11DeviceContext,
+}
+/// A texture of the window that can be drawn into.
+pub struct Target {
+    bitmap: ManuallyDrop<ID2D1Bitmap1>,
+    resource: ManuallyDrop<ID3D11Resource>,
+    ctx: ID3D11DeviceContext,
+}
+impl Drop for Target {
+    fn drop(&mut self) {
+        // Direct3D 11 only lets go of what it holds when it is flushed.
+        unsafe {
+            ManuallyDrop::drop(&mut self.bitmap);
+            ManuallyDrop::drop(&mut self.resource);
+            self.ctx.Flush();
+        }
+    }
+}
+
 pub struct Gfx {
+    link: Option<Link>,
     factory: ID2D1Factory1,
     device: ID2D1Device,
     ctx: ID2D1DeviceContext,
@@ -129,13 +156,29 @@ impl Gfx {
                     r?;
                 }
             }
-            let dxgi: IDXGIDevice = d3d.unwrap().cast()?;
+            Self::on(&d3d.unwrap(), None)
+        }
+    }
+    /// Shares the device of a window, which has to use DirectX 12.
+    pub fn linked(state: &RenderState) -> Result<Self> {
+        unsafe {
+            let hal = state.device.as_hal::<wgpu::hal::api::Dx12>().ok_or_else(|| Error::new(E_NOINTERFACE, "not DirectX 12"))?;
+            let queue = Some(hal.raw_queue().cast()?);
+            let (mut d3d, mut ctx) = (None, None);
+            D3D11On12CreateDevice(hal.raw_device(), D3D11_CREATE_DEVICE_BGRA_SUPPORT.0, None, Some(&[queue]), 0, Some(&mut d3d), Some(&mut ctx), None)?;
+            let d3d: ID3D11Device = d3d.unwrap();
+            Self::on(&d3d, Some(Link { on12: d3d.cast()?, ctx: ctx.unwrap() }))
+        }
+    }
+    fn on(d3d: &ID3D11Device, link: Option<Link>) -> Result<Self> {
+        unsafe {
+            let dxgi: IDXGIDevice = d3d.cast()?;
             let factory: ID2D1Factory1 = D2D1CreateFactory(D2D1_FACTORY_TYPE_SINGLE_THREADED, None)?;
             let device = factory.CreateDevice(&dxgi)?;
             let ctx = device.CreateDeviceContext(D2D1_DEVICE_CONTEXT_OPTIONS_NONE)?;
             ctx.SetDpi(96.0, 96.0);
             let dw: IDWriteFactory = DWriteCreateFactory(DWRITE_FACTORY_TYPE_SHARED)?;
-            Ok(Self { factory, device, ctx, dw, target: None, groups: vec![], heights: RefCell::default() })
+            Ok(Self { link, factory, device, ctx, dw, target: None, groups: vec![], heights: RefCell::default() })
         }
     }
 
@@ -160,14 +203,57 @@ impl Gfx {
             let s = self.bitmap(w, h, D2D1_BITMAP_OPTIONS_CPU_READ | D2D1_BITMAP_OPTIONS_CANNOT_DRAW, None)?;
             self.target = Some((w, h, t, s));
         }
+        let bitmap = self.target.as_ref().unwrap().2.clone();
+        self.start(&bitmap);
+        Ok(())
+    }
+    fn start(&self, bitmap: &ID2D1Bitmap1) {
         unsafe {
-            self.ctx.SetTarget(&self.target.as_ref().unwrap().2);
+            self.ctx.SetTarget(bitmap);
             self.ctx.BeginDraw();
             self.ctx.SetTransform(&mat(&Mat::ID));
             self.ctx.Clear(Some(&colorf([0.0; 4])));
             self.ctx.SetTextAntialiasMode(D2D1_TEXT_ANTIALIAS_MODE_GRAYSCALE);
         }
+    }
+
+    /// Wraps a texture of the window, which is left in the state for being read.
+    pub fn target(&self, texture: &wgpu::Texture, _: (u32, u32)) -> Result<Target> {
+        let link = self.link.as_ref().unwrap();
+        let state = D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE | D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE;
+        let flags = D3D11_RESOURCE_FLAGS { BindFlags: D3D11_BIND_RENDER_TARGET.0 as u32, ..Default::default() };
+        let props = D2D1_BITMAP_PROPERTIES1 {
+            pixelFormat: D2D1_PIXEL_FORMAT { format: DXGI_FORMAT_R8G8B8A8_UNORM, alphaMode: D2D1_ALPHA_MODE_PREMULTIPLIED },
+            dpiX: 96.0,
+            dpiY: 96.0,
+            bitmapOptions: D2D1_BITMAP_OPTIONS_TARGET | D2D1_BITMAP_OPTIONS_CANNOT_DRAW,
+            colorContext: ManuallyDrop::new(None),
+        };
+        unsafe {
+            let hal = texture.as_hal::<wgpu::hal::api::Dx12>().ok_or_else(|| Error::new(E_NOINTERFACE, "not DirectX 12"))?;
+            let mut resource: Option<ID3D11Resource> = None;
+            link.on12.CreateWrappedResource(hal.raw_resource(), &flags, state, state, &mut resource)?;
+            let resource = resource.unwrap();
+            let bitmap = self.ctx.CreateBitmapFromDxgiSurface(&resource.cast::<IDXGISurface>()?, Some(&props))?;
+            Ok(Target { bitmap: ManuallyDrop::new(bitmap), resource: ManuallyDrop::new(resource), ctx: link.ctx.clone() })
+        }
+    }
+    pub fn begin_on(&mut self, t: &mut Target) -> Result<()> {
+        unsafe { self.link.as_ref().unwrap().on12.AcquireWrappedResources(&[Some((*t.resource).clone())]) };
+        self.start(&t.bitmap);
         Ok(())
+    }
+    /// Hands the drawing to the graphics chip, ahead of the window's own.
+    pub fn finish_on(&mut self, t: &mut Target) -> Result<()> {
+        let link = self.link.as_ref().unwrap();
+        self.groups.clear();
+        unsafe {
+            let ended = self.ctx.EndDraw(None, None);
+            self.ctx.SetTarget(None);
+            link.on12.ReleaseWrappedResources(&[Some((*t.resource).clone())]);
+            link.ctx.Flush();
+            ended
+        }
     }
     /// Ends drawing and returns the premultiplied RGBA pixels.
     pub fn finish(&mut self) -> Result<Vec<u8>> {
@@ -490,7 +576,9 @@ impl Gfx {
 
 /// Prints slides as vectors through Windows' own PDF printer.
 pub fn pdf(r: &mut super::Renderer, doc: &Document, pages: &[usize], path: &File) -> std::result::Result<(), String> {
-    print(r, doc, pages, path).map_err(|e| e.to_string())?;
+    // Printing needs a device of its own.
+    let mut own = if r.g.link.is_some() { Some(super::Renderer::new().map_err(|e| e.to_string())?) } else { None };
+    print(own.as_mut().unwrap_or(r), doc, pages, path).map_err(|e| e.to_string())?;
     wait_for_pdf(path)
 }
 

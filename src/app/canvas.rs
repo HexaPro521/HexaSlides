@@ -3,7 +3,7 @@ use super::widgets::BLUE;
 use super::{App, Cmd, Look, Tab, TextEdit};
 use crate::geom;
 use crate::model::*;
-use crate::render::{LaidText, Opts, View};
+use crate::render::{LaidText, Opts, Shown, View};
 use crate::textedit::{self, Pos};
 use eframe::egui::{self, Color32, CursorIcon, Event, Key, Pos2, Rect, Sense, Stroke as Line, Ui, Vec2, pos2, vec2};
 use std::sync::Arc;
@@ -42,7 +42,7 @@ pub enum Drag {
 #[derive(Default)]
 pub struct Cache {
     key: Option<Key_>,
-    tex: Option<egui::TextureHandle>,
+    tex: Option<Shown>,
     guides: Vec<(bool, f32)>,
     map: Option<Map>,
 }
@@ -182,20 +182,11 @@ impl App {
         });
         if !fresh {
             let slide = slide.clone();
-            match self.r.render(&self.doc, self.cur, px.0, px.1, view, &Opts { prompts: true, mods: None, editing }) {
-                Ok(buf) => {
-                    let img = egui::ColorImage::from_rgba_premultiplied([px.0 as usize, px.1 as usize], &buf);
-                    match &mut self.canvas.tex {
-                        Some(t) => t.set(img, egui::TextureOptions::NEAREST),
-                        None => self.canvas.tex = Some(ui.ctx().load_texture("canvas", img, egui::TextureOptions::NEAREST)),
-                    }
-                    self.canvas.key = Some(Key_ { slide, look, view, px, number: self.cur, editing });
-                }
+            match self.r.show(ui.ctx(), &mut self.canvas.tex, &self.doc, self.cur, px, view, &Opts { prompts: true, mods: None, editing }, false) {
+                Ok(_) => self.canvas.key = Some(Key_ { slide, look, view, px, number: self.cur, editing }),
                 Err(_) => {
                     // The graphics device can disappear, for example after a driver update.
-                    if let Ok(r) = crate::render::Renderer::new() {
-                        self.r = r;
-                    }
+                    self.r.recover();
                     ui.ctx().request_repaint();
                 }
             }

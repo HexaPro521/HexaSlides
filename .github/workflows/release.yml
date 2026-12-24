@@ -78,6 +78,7 @@ jobs:
           mkdir pictures
       - run: cargo build --release --locked
       - run: cargo test --release --locked
+      - run: HEXA_GPU=1 cargo test --release --locked --test ui -- --test-threads=1
       - name: Package
         run: |
           version=$(sed -n 's/^version = "\(.*\)"/\1/p' Cargo.toml | head -1)
@@ -122,6 +123,7 @@ jobs:
           mkdir pictures
       - run: cargo build --release --locked --target aarch64-apple-darwin --target x86_64-apple-darwin
       - run: cargo test --release --locked --target aarch64-apple-darwin
+      - run: HEXA_GPU=1 cargo test --release --locked --target aarch64-apple-darwin --test ui -- --test-threads=1
       - name: Package
         run: |
           version=$(sed -n 's/^version = "\(.*\)"/\1/p' Cargo.toml | head -1)

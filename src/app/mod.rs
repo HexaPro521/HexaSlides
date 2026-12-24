@@ -8,7 +8,7 @@ mod widgets;
 
 use crate::layouts;
 use crate::model::*;
-use crate::render::Renderer;
+use crate::render::{Renderer, Shown};
 use crate::storage::{self, Recovery, Settings};
 use crate::textedit::{self, Pos};
 use eframe::egui::{self, Key, Modifiers};
@@ -80,7 +80,7 @@ struct Thumb {
     look: Look,
     width: u32,
     number: usize,
-    tex: egui::TextureHandle,
+    tex: Shown,
 }
 /// Everything outside a slide that changes how it is drawn.
 #[derive(Clone, PartialEq)]
@@ -155,11 +155,30 @@ pub struct App {
     monitors: Vec<usize>,
     closing: bool,
     font_filter: String,
+    /// What draws the window, for the About box.
+    pub graphics: String,
     /// Start the show as soon as the window is open.
     pub show_at_start: bool,
 }
 
 impl App {
+    /// Lets slides be drawn on the graphics chip that shows the window. Where a chip is only
+    /// emulated, Skia is faster without it, so that is skipped unless `always`.
+    pub fn share(&mut self, state: &eframe::egui_wgpu::RenderState, always: bool) {
+        let i = state.adapter.get_info();
+        let direct = (always || cfg!(not(portable)) || i.device_type != eframe::wgpu::DeviceType::Cpu) && self.r.share(state).is_ok();
+        let api = match i.backend {
+            eframe::wgpu::Backend::Dx12 => "DirectX 12",
+            eframe::wgpu::Backend::Vulkan => "Vulkan",
+            eframe::wgpu::Backend::Metal => "Metal",
+            _ => "OpenGL",
+        };
+        self.graphics = format!("{api} on {}{}", i.name, if direct { "" } else { ", slides copied" });
+    }
+    /// Whether slides are drawn in place.
+    pub fn is_shared(&self) -> bool {
+        self.r.is_shared()
+    }
     /// `persist` turns on settings, recovery files and everything else outside the document.
     pub fn new(ctx: &egui::Context, persist: bool, open: Option<PathBuf>) -> Result<Self, String> {
         let r = Renderer::new().map_err(|e| format!("The drawing engine could not be started: {e}"))?;
@@ -209,6 +228,7 @@ impl App {
             monitors: vec![],
             closing: false,
             font_filter: String::new(),
+            graphics: String::new(),
             show_at_start: false,
         };
         if persist {
@@ -365,9 +385,7 @@ impl App {
         self.canvas = Default::default();
         self.sorter = false;
         // Pictures are cached by content, but start over so that memory is given back.
-        if let Ok(r) = Renderer::new() {
-            self.r = r;
-        }
+        self.r.restart();
         if let Some(r) = &self.recovery {
             r.clear();
         }
@@ -1236,6 +1254,7 @@ fn next_size(s: f32, up: bool) -> f32 {
 
 impl eframe::App for App {
     fn ui(&mut self, ui: &mut egui::Ui, frame: &mut eframe::Frame) {
+        self.r.tidy();
         let ctx = ui.ctx().clone();
         if let Some(w) = frame.winit_window() {
             // Monitors other than the one this window is on.

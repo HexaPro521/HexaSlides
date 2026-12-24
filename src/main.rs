@@ -34,8 +34,10 @@ fn main() {
     if let Ok(i) = eframe::icon_data::from_png_bytes(include_bytes!("../assets/icon.png")) {
         viewport = viewport.with_icon(i);
     }
-    #[allow(unused_mut)]
     let mut options = eframe::NativeOptions { viewport, ..Default::default() };
+    if let eframe::egui_wgpu::WgpuSetup::CreateNew(s) = &mut options.wgpu_options.wgpu_setup {
+        s.native_adapter_selector = Some(std::sync::Arc::new(hexaslides::render::best_adapter));
+    }
     #[cfg(target_os = "macos")]
     {
         use winit::platform::macos::EventLoopBuilderExtMacOS;
@@ -48,6 +50,9 @@ fn main() {
     let run = eframe::run_native("HexaSlides", options, Box::new(move |cc| {
         let mut app = App::new(&cc.egui_ctx, true, open)?;
         app.show_at_start = show;
+        if let Some(s) = &cc.wgpu_render_state {
+            app.share(s, false);
+        }
         Ok(Box::new(app))
     }));
     if let Err(e) = run {

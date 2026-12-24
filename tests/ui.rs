@@ -24,10 +24,35 @@ fn system_font(r: &egui::epaint::text::FallbackRequest<'_>) -> Option<egui::epai
     let (file, data) = files.iter().find_map(|f| Some((*f, std::fs::read(f).ok()?)))?;
     Some(egui::epaint::text::FontInsert::new(file, egui::FontData::from_owned(data), vec![]))
 }
+/// The graphics interface that the drawing engine can share.
+fn graphics() -> egui_kittest::wgpu::WgpuTestRenderer {
+    use eframe::{egui_wgpu, wgpu};
+    let mut s = egui_wgpu::WgpuSetupCreateNew::without_display_handle();
+    s.native_adapter_selector = Some(std::sync::Arc::new(|all: &[wgpu::Adapter], surface: Option<&wgpu::Surface<'_>>| {
+        let direct = cfg!(all(windows, not(feature = "skia")));
+        let own = |b| if direct { b == wgpu::Backend::Dx12 } else { matches!(b, wgpu::Backend::Vulkan | wgpu::Backend::Metal) };
+        let fit: Vec<_> = all.iter().filter(|a| own(a.get_info().backend)).cloned().collect();
+        hexaslides::render::best_adapter(&fit, surface)
+    }));
+    egui_kittest::wgpu::WgpuTestRenderer::from_setup(s.into())
+}
+/// Set HEXA_GPU to run every test with slides drawn in place.
 fn app() -> H<'static> {
-    let mut h = Harness::builder().with_size(vec2(1360.0, 820.0)).with_step_dt(1.0 / 30.0).with_theme(egui::Theme::Light).build_eframe(|cc| {
+    app_on(std::env::var_os("HEXA_GPU").is_some())
+}
+fn app_on(gpu: bool) -> H<'static> {
+    let mut b = Harness::builder().with_size(vec2(1360.0, 820.0)).with_step_dt(1.0 / 30.0).with_theme(egui::Theme::Light);
+    if gpu {
+        b = b.renderer(graphics());
+    }
+    let mut h = b.build_eframe(|cc| {
         cc.egui_ctx.add_font_provider(std::sync::Arc::new(system_font));
-        App::new(&cc.egui_ctx, false, None).unwrap()
+        let mut a = App::new(&cc.egui_ctx, false, None).unwrap();
+        if gpu {
+            a.share(cc.wgpu_render_state.as_ref().unwrap(), true);
+            assert!(a.is_shared(), "{}", a.graphics);
+        }
+        a
     });
     h.run_steps(3);
     h
@@ -88,6 +113,35 @@ fn shot(h: &mut H, name: &str) {
     if let Ok(d) = std::env::var("HEXA_OUT") {
         let _one = ONE.lock();
         h.render().unwrap().save(format!("{d}/{name}.png")).unwrap();
+    }
+}
+
+/// Slides drawn straight into the window look like those that are copied over.
+#[test]
+fn drawing_in_place() {
+    let shots = [false, true].map(|gpu| {
+        let mut h = app_on(gpu);
+        h.state_mut().open_path("tests/sample.pptx".as_ref());
+        h.run_steps(4);
+        (0..6)
+            .map(|i| {
+                h.state_mut().cur = i;
+                // The second size makes the textures anew.
+                h.set_size(if i < 3 { vec2(1360.0, 820.0) } else { vec2(1200.0, 700.0) });
+                h.run_steps(4);
+                let r = h.render().unwrap();
+                if let Ok(d) = std::env::var("HEXA_OUT") {
+                    r.save(format!("{d}/place-{i}-{gpu}.png")).unwrap();
+                }
+                r
+            })
+            .collect::<Vec<_>>()
+    });
+    for (i, (a, b)) in shots[0].iter().zip(&shots[1]).enumerate() {
+        assert_eq!(a.dimensions(), b.dimensions());
+        let far = a.pixels().zip(b.pixels()).filter(|(p, q)| p.0.iter().zip(q.0).any(|(x, y)| x.abs_diff(y) > 60)).count();
+        let share = far as f32 / (a.width() * a.height()) as f32;
+        assert!(share < 0.01, "slide {}: {:.2}% of the window differs", i + 1, share * 100.0);
     }
 }
 

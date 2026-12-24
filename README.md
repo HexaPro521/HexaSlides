@@ -18,8 +18,14 @@ names but the computer lacks are replaced by similar ones; installing Carlito, C
 Liberation keeps the line breaks of Calibri, Cambria, Arial and Times New Roman.
 
 Source: `model` (document), `render` (drawing; `d2d` uses Direct2D on Windows, `skia` is for the
-other systems and can be tried on Windows with `--features skia`), `textedit`, `pptx_read`/`pptx_write`,
+other systems and can be tried on Windows with `--features skia`; `shown` draws in place), `textedit`, `pptx_read`/`pptx_write`,
 `export`, `storage`, and the interface in `app/`.
+
+The window and the slides use the graphics chip through DirectX 12 on Windows, Metal on macOS
+and Vulkan on Linux. Slides are drawn straight into the window's textures; where the chip or
+driver can't do that, they are drawn apart and copied. Help > About shows what is in use.
+`WGPU_BACKEND=vulkan` (or `dx12`, `gl`) forces an interface, `HEXA_GPU=1 cargo test` runs the
+interface tests with slides drawn in place, and `cargo run --release --example speed` compares.
 
 To publish a version, create a draft release for its tag (`gh release create v1.0.1 --draft`),
 then push the tag. GitHub builds the programs for all systems and adds them to it. Pushing a branch called

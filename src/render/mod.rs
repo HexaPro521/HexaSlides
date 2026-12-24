@@ -14,7 +14,10 @@ mod gfx;
 #[path = "skia.rs"]
 mod gfx;
 
+mod shown;
+
 pub use gfx::{Error, pdf};
+pub use shown::{Shown, best_adapter};
 use gfx::{Gfx, Image, Path};
 type Result<T> = std::result::Result<T, Error>;
 
@@ -231,13 +234,20 @@ pub struct Renderer {
     /// Names offered to the user, weights included.
     fonts: Vec<String>,
     families: HashSet<String>,
+    shared: Option<shown::Shared>,
+    /// Which engine this is, as textures belong to the one they were made for.
+    engine: u64,
 }
 
 impl Renderer {
     pub fn new() -> Result<Self> {
-        let g = Gfx::new()?;
+        Ok(Self::with(Gfx::new()?))
+    }
+    fn with(g: Gfx) -> Self {
+        static COUNT: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+        let engine = COUNT.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
         let (families, fonts) = font_names(g.faces());
-        Ok(Self { g, images: HashMap::new(), world: Mat::ID, fonts, families })
+        Self { g, images: HashMap::new(), world: Mat::ID, fonts, families, shared: None, engine }
     }
     pub fn fonts(&self) -> &[String] {
         &self.fonts

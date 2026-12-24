@@ -1,6 +1,8 @@
 //! Drawing with Skia, for Linux and macOS.
 use super::{Block, FaceList, Mat, Paint, Shade, Span};
 use crate::model::{Align, Dash, Document, PathCmd};
+use eframe::egui_wgpu::RenderState;
+use eframe::wgpu;
 use skia_safe::textlayout::{
     FontCollection, Paragraph, ParagraphBuilder, ParagraphStyle, RectHeightStyle, RectWidthStyle, TextAlign, TextDecoration, TextDirection, TextHeightBehavior, TextStyle,
 };
@@ -8,6 +10,7 @@ use skia_safe::{
     self as sk, AlphaType, Canvas, Color4f, ColorType, Data, FontMgr, FontStyle, ImageInfo, M44, Matrix, PaintJoin, PaintStyle, PathBuilder, PathEffect, PathFillType, PictureRecorder, Rect,
     SamplingOptions, TileMode, canvas::SrcRectConstraint, font_style, gradient, image_filters, path_utils,
 };
+use skia_safe::gpu;
 use std::path::Path as File;
 
 pub type Error = String;
@@ -167,7 +170,103 @@ fn pen(c: [f32; 4], width: f32, dash: Dash) -> sk::Paint {
 }
 const HUGE: Rect = Rect { left: -1e5, top: -1e5, right: 1e5, bottom: 1e5 };
 
+/// Skia working with the graphics device of the window.
+struct Link {
+    // Goes before the device it uses.
+    ctx: gpu::DirectContext,
+    _state: RenderState,
+}
+/// A texture of the window that can be drawn into.
+pub struct Target {
+    surface: sk::Surface,
+    ctx: gpu::DirectContext,
+}
+
+#[cfg(target_os = "macos")]
+mod share {
+    //! Skia on the window's Metal device.
+    use super::*;
+    use eframe::wgpu::hal::api::Metal;
+    use skia_safe::gpu::mtl;
+
+    fn raw<T: ?Sized>(r: &T) -> mtl::Handle {
+        r as *const T as *const std::ffi::c_void as _
+    }
+    pub fn context(state: &RenderState) -> Option<gpu::DirectContext> {
+        unsafe {
+            let (device, queue) = (state.device.as_hal::<Metal>()?, state.queue.as_hal::<Metal>()?);
+            let backend = mtl::BackendContext::new(raw(&**device.raw_device()), raw(queue.as_raw()));
+            gpu::direct_contexts::make_metal(&backend, None)
+        }
+    }
+    pub fn texture(t: &wgpu::Texture, (w, h): (u32, u32)) -> Option<gpu::BackendTexture> {
+        unsafe {
+            let info = mtl::TextureInfo::new(raw(t.as_hal::<Metal>()?.raw_handle()));
+            Some(gpu::backend_textures::make_mtl((w as i32, h as i32), gpu::Mipmapped::No, &info, "slide"))
+        }
+    }
+    pub fn submit(ctx: &mut gpu::DirectContext, s: &mut sk::Surface) -> bool {
+        ctx.flush_and_submit_surface(s, None).is_ok()
+    }
+}
+#[cfg(not(target_os = "macos"))]
+mod share {
+    //! Skia on the window's Vulkan device.
+    use super::*;
+    use ash::vk::{self as avk, Handle};
+    use eframe::wgpu::hal::api::Vulkan;
+    use skia_safe::gpu::vk;
+
+    /// How the window leaves its textures and expects them back.
+    const READ: vk::ImageLayout = vk::ImageLayout::SHADER_READ_ONLY_OPTIMAL;
+
+    pub fn context(state: &RenderState) -> Option<gpu::DirectContext> {
+        unsafe {
+            let device = state.device.as_hal::<Vulkan>()?;
+            let shared = device.shared_instance();
+            if shared.instance_api_version() < avk::API_VERSION_1_1 {
+                return None;
+            }
+            let (entry, instance) = (shared.entry(), shared.raw_instance());
+            let get = |of: vk::GetProcOf| {
+                let f = match of {
+                    vk::GetProcOf::Instance(i, name) => (entry.static_fn().get_instance_proc_addr)(avk::Instance::from_raw(i as _), name),
+                    vk::GetProcOf::Device(d, name) => (instance.fp_v1_0().get_device_proc_addr)(avk::Device::from_raw(d as _), name),
+                };
+                f.map_or(std::ptr::null(), |f| f as *const std::ffi::c_void)
+            };
+            let queue = (device.raw_queue().as_raw() as _, device.queue_family_index() as usize);
+            let version = vk::Version::new(1, 1, 0);
+            let extensions: Vec<&str> = device.enabled_device_extensions().iter().filter_map(|e| e.to_str().ok()).collect();
+            let builder = vk::BackendContext::new_builder(
+                instance.handle().as_raw() as _,
+                device.raw_physical_device().as_raw() as _,
+                device.raw_device().handle().as_raw() as _,
+                queue,
+                &get,
+                Some(version),
+            );
+            let backend = builder.with_extensions(&[], &extensions).build();
+            gpu::direct_contexts::make_vulkan(&backend, None)
+        }
+    }
+    pub fn texture(t: &wgpu::Texture, (w, h): (u32, u32)) -> Option<gpu::BackendTexture> {
+        unsafe {
+            let image = t.as_hal::<Vulkan>()?.raw_handle().as_raw();
+            let mut info = vk::ImageInfo::new(image as _, vk::Alloc::default(), vk::ImageTiling::OPTIMAL, READ, vk::Format::R8G8B8A8_UNORM, 1, None, None, None, None);
+            info.image_usage_flags =
+                (avk::ImageUsageFlags::COLOR_ATTACHMENT | avk::ImageUsageFlags::SAMPLED | avk::ImageUsageFlags::TRANSFER_SRC | avk::ImageUsageFlags::TRANSFER_DST).as_raw();
+            Some(gpu::backend_textures::make_vk((w as i32, h as i32), &info, "slide"))
+        }
+    }
+    pub fn submit(ctx: &mut gpu::DirectContext, s: &mut sk::Surface) -> bool {
+        let state = gpu::vk::mutable_texture_states::new_vulkan(READ, avk::QUEUE_FAMILY_IGNORED);
+        ctx.flush_surface_with_texture_state(s, &gpu::FlushInfo::default(), Some(&state)).is_ok() && ctx.submit(None)
+    }
+}
+
 pub struct Gfx {
+    link: Option<Link>,
     size: (u32, u32),
     /// The drawing, with groups being recorded on top of it.
     layers: Vec<PictureRecorder>,
@@ -185,7 +284,30 @@ impl Gfx {
         if installed.is_empty() {
             return Err("No fonts are installed.".into());
         }
-        Ok(Self { size: (1, 1), layers: vec![], mgr, fonts, installed })
+        Ok(Self { link: None, size: (1, 1), layers: vec![], mgr, fonts, installed })
+    }
+
+    /// Shares the device of a window, which has to use Metal or Vulkan.
+    pub fn linked(state: &RenderState) -> Result<Self> {
+        let ctx = share::context(state).ok_or("The graphics device can't be shared")?;
+        Ok(Self { link: Some(Link { ctx, _state: state.clone() }), ..Self::new()? })
+    }
+    /// Wraps a texture of the window, which is left in the state for being read.
+    pub fn target(&mut self, texture: &wgpu::Texture, size: (u32, u32)) -> Result<Target> {
+        let ctx = &mut self.link.as_mut().ok_or("No device is shared")?.ctx;
+        let t = share::texture(texture, size).ok_or("The texture can't be shared")?;
+        let surface = gpu::surfaces::wrap_backend_texture(ctx, &t, gpu::SurfaceOrigin::TopLeft, None, ColorType::RGBA8888, None, None);
+        Ok(Target { surface: surface.ok_or("The texture can't be drawn into")?, ctx: ctx.clone() })
+    }
+    pub fn begin_on(&mut self, _: &mut Target) -> Result<()> {
+        self.begin(1, 1)
+    }
+    /// Hands the drawing to the graphics chip, ahead of the window's own.
+    pub fn finish_on(&mut self, t: &mut Target) -> Result<()> {
+        self.layers.truncate(1);
+        let picture = self.recorded()?;
+        t.surface.canvas().clear(sk::Color::TRANSPARENT).draw_picture(&picture, None, None);
+        if share::submit(&mut t.ctx, &mut t.surface) { Ok(()) } else { Err("The slide could not be drawn".into()) }
     }
 
     fn canvas(&mut self) -> Result<&Canvas> {
