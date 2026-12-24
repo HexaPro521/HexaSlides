@@ -15,3 +15,6 @@ placeholder, nested groups are flattened to one level.
 
 Source: `model` (document), `render` (Direct2D), `textedit`, `pptx_read`/`pptx_write`,
 `export`, `storage`, and the interface in `app/`.
+
+To publish a version, create a draft release for its tag (`gh release create v1.0.1 --draft`),
+then push the tag. GitHub builds the 64-bit, 32-bit and ARM programs and adds them to it.

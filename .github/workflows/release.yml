@@ -1,0 +1,51 @@
+# Pushing a tag such as v1.0.0 builds the program for each kind of Windows PC, checks that it
+# runs, and adds it to a draft release of that name.
+name: Release
+on:
+  push:
+    tags: ["v*"]
+permissions:
+  contents: write
+jobs:
+  build:
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { name: x64, target: x86_64-pc-windows-msvc, os: windows-latest }
+          - { name: x86, target: i686-pc-windows-msvc, os: windows-latest }
+          - { name: arm64, target: aarch64-pc-windows-msvc, os: windows-11-arm }
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 45
+    defaults:
+      run:
+        shell: pwsh
+    env:
+      # Link the C runtime in, so that nothing else has to be installed.
+      RUSTFLAGS: -C target-feature=+crt-static
+      GH_TOKEN: ${{ github.token }}
+    steps:
+      - uses: actions/checkout@v4
+      - run: |
+          rustup toolchain install stable --profile minimal --no-self-update
+          rustup default stable
+          rustup target add ${{ matrix.target }}
+      - run: cargo build --release --locked --target ${{ matrix.target }}
+      - name: Check that it runs
+        run: |
+          $exe = "target/${{ matrix.target }}/release/hexaslides.exe"
+          foreach ($to in "again.pptx", "pictures") {
+            $p = Start-Process $exe -ArgumentList "--convert", "tests/sample.pptx", $to -PassThru
+            $h = $p.Handle
+            if (-not $p.WaitForExit(120000)) { $p.Kill(); throw "$to took too long" }
+            if ($p.ExitCode -ne 0) { throw "$to failed with $($p.ExitCode)" }
+          }
+          $n = (Get-ChildItem pictures/*.png).Count
+          if ($n -ne 6) { throw "expected 6 pictures, got $n" }
+      - uses: actions/upload-artifact@v4
+        with: { name: "pictures-${{ matrix.name }}", path: pictures, retention-days: 5 }
+      - name: Add to the draft release
+        run: |
+          $file = "HexaSlides-$("${{ github.ref_name }}".TrimStart('v'))-windows-${{ matrix.name }}.exe"
+          Copy-Item "target/${{ matrix.target }}/release/hexaslides.exe" $file
+          gh release upload "${{ github.ref_name }}" $file --clobber
