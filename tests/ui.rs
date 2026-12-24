@@ -36,7 +36,8 @@ fn graphics() -> egui_kittest::wgpu::WgpuTestRenderer {
     }));
     egui_kittest::wgpu::WgpuTestRenderer::from_setup(s.into())
 }
-/// Set HEXA_GPU to run every test with slides drawn in place.
+/// Set HEXA_GPU to run every test with slides drawn in place, and HEXA_MOTION to run them with
+/// the motion of the interface, which the test harness turns off.
 fn app() -> H<'static> {
     app_on(std::env::var_os("HEXA_GPU").is_some())
 }
@@ -54,6 +55,10 @@ fn app_on(gpu: bool) -> H<'static> {
         }
         a
     });
+    if std::env::var_os("HEXA_MOTION").is_some() {
+        let ctx = h.ctx.clone();
+        h.state_mut().animate(&ctx, true);
+    }
     h.run_steps(3);
     h
 }
@@ -482,4 +487,65 @@ fn animating_in_the_editor() {
     // A click on the slide goes on with the work.
     drag(&mut h, (900.0, 500.0), (901.0, 500.0));
     assert!(!h.state().is_previewing());
+}
+
+/// The interface moves, ends up in the right place, and then rests.
+#[test]
+fn interface_moves() {
+    let mut h = with(vec![]);
+    let ctx = h.ctx.clone();
+    h.state_mut().animate(&ctx, true);
+    let width = |h: &H| at(h, 100.0, 0.0).x - at(h, 0.0, 0.0).x;
+    let before = width(&h);
+    h.state_mut().run(Cmd::ZoomIn, &ctx);
+    h.run_steps(2);
+    let half = width(&h);
+    h.run_steps(15);
+    let after = width(&h);
+    assert!(before < half && half < after, "{before} {half} {after}");
+    assert!((after / before - 1.2).abs() < 0.01);
+    h.state_mut().run(Cmd::ZoomFit, &ctx);
+    h.run_steps(15);
+    assert!((width(&h) - before).abs() < 0.01);
+
+    // Slides that make room, a panel, the sorter and a dialog.
+    for _ in 0..3 {
+        h.state_mut().run(Cmd::NewSlide, &ctx);
+        h.run_steps(15);
+    }
+    h.state_mut().go(0);
+    h.state_mut().run(Cmd::NewSlide, &ctx);
+    h.run_steps(3);
+    shot(&mut h, "move-slides");
+    h.run_steps(15);
+    let (from, to) = (h.get_by_label("Slide 1").rect().center(), h.get_by_label("Slide 4").rect().center());
+    h.drag_at(from);
+    h.run_steps(2);
+    h.hover_at(to);
+    h.run_steps(2);
+    shot(&mut h, "move-drag");
+    let first = h.state().doc.slides[0].id;
+    h.drop_at(to + vec2(0.0, 10.0));
+    h.run_steps(3);
+    shot(&mut h, "move-drop");
+    h.run_steps(15);
+    assert_eq!(h.state().doc.slides[3].id, first);
+    h.state_mut().settings.notes = false;
+    h.state_mut().find.open = true;
+    h.run_steps(3);
+    shot(&mut h, "move-panels");
+    h.run_steps(15);
+    shot(&mut h, "move-panels-end");
+    h.state_mut().find.open = false;
+    h.state_mut().run(Cmd::About, &ctx);
+    h.run_steps(3);
+    shot(&mut h, "move-dialog");
+    h.run_steps(15);
+    h.state_mut().dialog = None;
+    h.state_mut().tab = Tab::Motion;
+    h.run_steps(3);
+    shot(&mut h, "move-tab");
+    // Panics if it keeps asking for new frames.
+    h.run_steps(20);
+    h.run();
 }

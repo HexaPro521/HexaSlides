@@ -159,10 +159,12 @@ pub struct Settings {
     pub grid: bool,
     pub notes: bool,
     pub presenter: bool,
+    /// Whether the interface moves; as the system prefers if not set.
+    pub motion: Option<bool>,
 }
 impl Default for Settings {
     fn default() -> Self {
-        Self { recent: vec![], dark: false, snap: true, grid: false, notes: true, presenter: true }
+        Self { recent: vec![], dark: false, snap: true, grid: false, notes: true, presenter: true, motion: None }
     }
 }
 

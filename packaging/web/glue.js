@@ -83,6 +83,7 @@ export function fullscreen(on) {
   else if (document.fullscreenElement) document.exitFullscreen().catch(() => {});
 }
 export const is_fullscreen = () => !!document.fullscreenElement;
+export const less_motion = () => matchMedia("(prefers-reduced-motion: reduce)").matches;
 export const is_mac = () => /Mac|iPhone|iPad/.test(navigator.platform);
 export function title(text) { document.title = text; }
 

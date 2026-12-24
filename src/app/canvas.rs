@@ -1,7 +1,7 @@
 //! The editing area: draws the slide and handles selecting, dragging, drawing and typing.
 use super::show::blend;
 use super::widgets::BLUE;
-use super::{App, Cmd, Look, Tab, TextEdit};
+use super::{App, Cmd, Look, Tab, TextEdit, anim};
 use crate::geom;
 use crate::model::*;
 use crate::motion;
@@ -43,6 +43,15 @@ pub enum Drag {
     Path(usize),
 }
 
+/// The view on its way from an earlier zoom to the one that was asked for.
+pub struct Flight {
+    k: f32,
+    pan: Vec2,
+    start: f64,
+    /// From 0 to 1.
+    done: f32,
+}
+
 /// Plays motion on the slide being edited.
 pub struct Preview {
     /// The slide with the animations to play.
@@ -62,6 +71,7 @@ pub struct Cache {
     tex: Option<Shown>,
     guides: Vec<(bool, f32)>,
     map: Option<Map>,
+    center: Pos2,
 }
 struct Key_ {
     slide: Arc<Slide>,
@@ -120,12 +130,22 @@ impl App {
     }
     fn map(&self, rect: Rect) -> Map {
         let fit = ((rect.width() - 56.0) / self.doc.width).min((rect.height() - 56.0) / self.doc.height).max(0.05);
-        let k = self.zoom.unwrap_or(fit);
-        let c = rect.center() + self.pan;
+        let (mut k, mut pan) = (self.zoom.unwrap_or(fit), self.pan);
+        if let Some(f) = &self.flight {
+            k = f.k * (k / f.k).powf(f.done);
+            pan = f.pan + (pan - f.pan) * f.done;
+        }
+        let c = rect.center() + pan;
         Map { origin: c - vec2(self.doc.width, self.doc.height) * k / 2.0, k }
     }
+    /// Makes the next change of the zoom a smooth one.
+    pub(super) fn fly(&mut self, ctx: &egui::Context) {
+        let Some(m) = self.canvas.map.filter(|_| anim::is_on(ctx)) else { return };
+        let pan = m.origin + vec2(self.doc.width, self.doc.height) * m.k / 2.0 - self.canvas.center;
+        self.flight = Some(Flight { k: m.k, pan, start: ctx.input(|i| i.time), done: 0.0 });
+    }
     pub(super) fn zoom_by(&mut self, f: f32) {
-        let now = self.zoom.unwrap_or(self.canvas.key.as_ref().map_or(1.0, |k| k.view.scale));
+        let now = self.zoom.unwrap_or(self.canvas.map.map_or(1.0, |m| m.k));
         self.zoom = Some((now * f).clamp(0.1, 8.0));
     }
     /// Zoom relative to physical size, for the status bar.
@@ -138,9 +158,16 @@ impl App {
         let resp = ui.interact(rect, id(), Sense::click_and_drag());
         resp.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Canvas, true, "Slide"));
         let ctx = ui.ctx().clone();
+        self.canvas.center = rect.center();
+        // The pointer needs a view that stands still.
+        let busy = ui.input(|i| i.pointer.any_down() || i.zoom_delta() != 1.0 || i.smooth_scroll_delta() != Vec2::ZERO);
+        if let Some(f) = &mut self.flight {
+            f.done = anim::since(&ctx, f.start, anim::CALM);
+        }
+        self.flight = self.flight.take().filter(|f| f.done < 1.0 && !busy);
         let mut map = self.map(rect);
 
-        if resp.contains_pointer() {
+        if resp.contains_pointer() && self.flight.is_none() {
             let (zoom, scroll, at) = ui.input(|i| (i.zoom_delta(), i.smooth_scroll_delta(), i.pointer.hover_pos()));
             if zoom != 1.0 {
                 if let Some(at) = at {
@@ -346,9 +373,11 @@ impl App {
                 p.add(egui::Shape::closed_line(corners(e), line));
             }
         }
+        // Handles grow out of what was just selected.
+        let new = anim::changed(ui.ctx(), egui::Id::unique("handles"), &self.sel, anim::QUICK);
         let dot = |at: Pos2, round: bool| {
-            let r = Rect::from_center_size(at, Vec2::splat(8.0));
-            p.rect(r, if round { 4.0 } else { 1.5 }, Color32::WHITE, Line::new(1.5, BLUE), egui::StrokeKind::Middle);
+            let r = Rect::from_center_size(at, Vec2::splat(8.0 * new));
+            p.rect(r, if round { 4.0 } else { 1.5 }, Color32::WHITE, Line::new(1.5 * new, BLUE), egui::StrokeKind::Middle);
         };
         if self.edit.is_none() && self.tool == Tool::Select {
             if let [e] = sel.as_slice() {

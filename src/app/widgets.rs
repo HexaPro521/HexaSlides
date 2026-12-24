@@ -1,4 +1,5 @@
 //! Look of the interface and small reusable controls.
+use super::anim;
 use crate::model::*;
 use eframe::egui::{self, Color32, CornerRadius, FontData, FontFamily, FontId, Response, RichText, Sense, Stroke as Line, Ui, Vec2};
 use std::sync::Arc;
@@ -151,18 +152,34 @@ pub fn setup(ctx: &egui::Context, dark: bool) {
     });
 }
 
+fn flat(g: &str, on: bool) -> egui::Button<'_> {
+    egui::Button::new(glyph(g)).selected(on).frame(false).min_size(Vec2::new(29.0, 28.0))
+}
+/// Paints what is behind a flat button: it lights up under the pointer, gives way when pressed
+/// and stays lit while it is on.
+fn light(ui: &Ui, back: egui::layers::ShapeIdx, r: &Response, on: bool) {
+    let ctx = ui.ctx();
+    let part = |n: &str, v: bool| ctx.animate_bool_with_time(r.id.with(n), v, if anim::is_on(ctx) { anim::QUICK } else { 0.0 });
+    let (hover, on, down) = (part("hover", r.hovered()), part("on", on), part("down", r.is_pointer_button_down_on()));
+    let v = ui.visuals();
+    let c = anim::mix(v.widgets.hovered.weak_bg_fill.gamma_multiply(hover), v.selection.bg_fill, on);
+    ui.painter().set(back, egui::Shape::rect_filled(r.rect.shrink(1.5 * down), 5.0, c));
+}
+
 /// A flat icon button.
 pub fn tool(ui: &mut Ui, g: &str, tip: &str, on: bool, enabled: bool) -> bool {
-    let b = egui::Button::new(glyph(g)).selected(on).frame_when_inactive(on).min_size(Vec2::splat(28.0));
-    let r = ui.add_enabled(enabled, b).on_hover_text(keys(tip)).on_disabled_hover_text(keys(tip));
+    let back = ui.painter().add(egui::Shape::Noop);
+    let r = ui.add_enabled(enabled, flat(g, on)).on_hover_text(keys(tip)).on_disabled_hover_text(keys(tip));
+    light(ui, back, &r, on);
     r.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, enabled, tip));
     r.clicked()
 }
 
 /// An icon button that opens a menu.
 pub fn tool_menu<R>(ui: &mut Ui, g: &str, tip: &str, on: bool, f: impl FnOnce(&mut Ui) -> R) {
-    let b = egui::Button::new(glyph(g)).selected(on).frame_when_inactive(on).min_size(Vec2::splat(28.0));
-    let (r, _) = egui::containers::menu::MenuButton::from_button(b).ui(ui, f);
+    let back = ui.painter().add(egui::Shape::Noop);
+    let (r, menu) = egui::containers::menu::MenuButton::from_button(flat(g, on)).ui(ui, f);
+    light(ui, back, &r, on || menu.is_some());
     r.on_hover_text(tip).named(tip);
 }
 

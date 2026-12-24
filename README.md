@@ -16,6 +16,9 @@ change with 14 transitions. With Morph, objects that are on both slides glide fr
 the other: duplicate a slide and rearrange the copy. Objects are matched by their text, picture or
 shape; names starting with `!!`, given in PowerPoint, count as well.
 
+The interface itself moves too, unless the system asks for less motion (Windows and browsers);
+**View > Animated interface** turns that on or off.
+
 Known limits: no spell check, no editing of slide masters, EMF/WMF pictures show a
 placeholder, nested groups are flattened to one level.
 

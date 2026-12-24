@@ -1,5 +1,6 @@
 //! Application state and commands. Each frame shows the panels, then `commit` compares the
 //! document with its last known state and records an undo step if anything changed.
+mod anim;
 mod canvas;
 mod files;
 mod inspector;
@@ -139,6 +140,11 @@ pub struct App {
     drag: Option<Drag>,
     zoom: Option<f32>,
     pan: egui::Vec2,
+    flight: Option<canvas::Flight>,
+    /// Where the slides are drawn in the list, and since when they exist.
+    cards: HashMap<Id, (anim::Glide, f64)>,
+    cards_width: f32,
+    tab_mark: Option<anim::Glide>,
     canvas: canvas::Cache,
     preview: Option<canvas::Preview>,
     thumbs: HashMap<Id, Thumb>,
@@ -189,8 +195,9 @@ impl App {
     /// `persist` turns on settings, recovery files and everything else outside the document.
     pub fn new(ctx: &egui::Context, persist: bool, open: Option<PathBuf>) -> Result<Self, String> {
         let r = Renderer::new().map_err(|e| format!("The drawing engine could not be started: {e}"))?;
-        let settings = if persist { Settings::load() } else { Settings::default() };
+        let settings = if persist { Settings::load() } else { Settings { motion: Some(true), ..Default::default() } };
         widgets::setup(ctx, settings.dark);
+        anim::set(ctx, settings.motion.unwrap_or_else(|| !anim::unwanted()));
         let doc = Document::starter();
         let mut app = Self {
             cur: 0,
@@ -217,6 +224,10 @@ impl App {
             drag: None,
             zoom: None,
             pan: egui::Vec2::ZERO,
+            flight: None,
+            cards: HashMap::new(),
+            cards_width: 0.0,
+            tab_mark: None,
             canvas: canvas::Cache::default(),
             preview: None,
             thumbs: HashMap::new(),
@@ -279,6 +290,11 @@ impl App {
     }
     pub fn toast(&mut self, ctx: &egui::Context, text: impl Into<String>) {
         self.toast = Some((text.into(), ctx.input(|i| i.time)));
+    }
+    /// Turns the motion of the interface on or off.
+    pub fn animate(&mut self, ctx: &egui::Context, on: bool) {
+        self.settings.motion = Some(on);
+        anim::set(ctx, on);
     }
     fn fail(&mut self, e: String) {
         self.dialog = Some(Dialog::Error(e));
@@ -389,6 +405,8 @@ impl App {
         self.dirty = false;
         self.zoom = None;
         self.pan = egui::Vec2::ZERO;
+        self.flight = None;
+        self.cards.clear();
         self.thumbs.clear();
         self.canvas = Default::default();
         self.sorter = false;
@@ -924,6 +942,9 @@ impl App {
 
     pub fn run(&mut self, cmd: Cmd, ctx: &egui::Context) {
         use Cmd::*;
+        if matches!(cmd, ZoomIn | ZoomOut | ZoomFit | Zoom100) {
+            self.fly(ctx);
+        }
         match cmd {
             New => self.guarded(ctx, After::New),
             Open => self.guarded(ctx, After::Open(None)),

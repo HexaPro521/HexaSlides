@@ -2,11 +2,11 @@
 use super::widgets::{self, BLUE, Named, glyph, icon, tool, tool_menu};
 #[cfg(not(target_arch = "wasm32"))]
 use super::After;
-use super::{App, Cmd, Dialog, Thumb, Tool};
+use super::{App, Cmd, Dialog, Thumb, Tool, anim};
 use crate::layouts::LAYOUTS;
 use crate::model::*;
 use crate::render::{Opts, View};
-use eframe::egui::{self, Color32, FontId, Rect, RichText, Sense, Stroke as Line, Ui, Vec2, pos2, vec2};
+use eframe::egui::{self, Color32, FontId, Rect, RichText, Sense, Stroke as Line, Ui, Pos2, Vec2, pos2, vec2};
 use std::sync::Arc;
 
 const SHORTCUTS: &[(&str, &str)] = &[
@@ -42,12 +42,15 @@ impl App {
         ui.add_enabled_ui(self.dialog.is_none(), |ui| {
             egui::Panel::top("menu").show(ui, |ui| self.menu(ui));
             egui::Panel::top("tools").show(ui, |ui| self.toolbar(ui));
-            if self.find.open {
-                egui::Panel::top("find").show(ui, |ui| self.find_bar(ui));
-            }
+            let open = self.find.open;
+            egui::Panel::top("find").show_collapsible(ui, &mut { open }, |ui| ui.add_enabled_ui(open, |ui| self.find_bar(ui)));
             egui::Panel::bottom("status").show(ui, |ui| self.status(ui));
+            let seen = anim::changed(ui.ctx(), egui::Id::unique("view"), self.sorter, anim::CALM);
             if self.sorter {
-                egui::CentralPanel::default().show(ui, |ui| self.sorter_view(ui));
+                egui::CentralPanel::default().show(ui, |ui| {
+                    ui.multiply_opacity(seen);
+                    self.sorter_view(ui)
+                });
                 return;
             }
             egui::Panel::left("slides").resizable(true).default_size(196.0).size_range(130.0..=360.0).show(ui, |ui| self.slide_list(ui));
@@ -60,10 +63,18 @@ impl App {
                 self.inspector(&mut inner);
                 ui.allocate_rect(area, Sense::hover());
             });
-            if self.settings.notes {
-                egui::Panel::bottom("notes").resizable(true).default_size(84.0).size_range(44.0..=320.0).show(ui, |ui| self.notes(ui));
+            let (before, mut open) = (self.settings.notes, self.settings.notes);
+            let notes = egui::Panel::bottom("notes").resizable(true).drag_to_open(false).default_size(84.0).size_range(44.0..=320.0);
+            notes.show_collapsible(ui, &mut open, |ui| ui.add_enabled_ui(before, |ui| self.notes(ui)));
+            // Dragging the edge all the way down closes them too.
+            if open != before {
+                self.settings.notes = open;
+                self.save_settings();
             }
-            egui::CentralPanel::no_frame().show(ui, |ui| self.canvas(ui));
+            egui::CentralPanel::no_frame().show(ui, |ui| {
+                ui.multiply_opacity(seen);
+                self.canvas(ui)
+            });
         });
     }
 
@@ -174,6 +185,10 @@ impl App {
                 ui.checkbox(&mut self.settings.grid, "Grid");
                 if ui.checkbox(&mut self.settings.dark, "Dark interface").changed() {
                     ui.ctx().set_theme(if self.settings.dark { egui::Theme::Dark } else { egui::Theme::Light });
+                }
+                let mut on = anim::is_on(ui.ctx());
+                if ui.checkbox(&mut on, "Animated interface").changed() {
+                    self.animate(ui.ctx(), on);
                 }
                 if before != self.settings {
                     self.save_settings();
@@ -341,23 +356,33 @@ impl App {
     }
 
     /// One slide in the list or sorter. Returns its response and rectangle.
-    fn slide_card(&mut self, ui: &mut Ui, i: usize, w: f32) -> (egui::Response, Rect) {
+    /// `origin` is where the list begins and `calm` whether all slides were there before.
+    fn slide_card(&mut self, ui: &mut Ui, i: usize, w: f32, origin: Pos2, calm: bool) -> (egui::Response, Rect) {
         let h = w * self.doc.height / self.doc.width;
         let gutter = 24.0;
         let (full, _) = ui.allocate_exact_size(vec2(w + gutter, h + 10.0), Sense::hover());
         let r = Rect::from_min_size(full.min + vec2(gutter, 5.0), vec2(w, h));
         let resp = ui.interact(full, ui.scope_id().with(("slide", self.doc.slides[i].id)), Sense::click_and_drag());
         resp.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, format!("Slide {}", i + 1)));
+        // Slides glide to a new place in the list, and new ones grow into it.
+        let (ctx, to) = (ui.ctx().clone(), full.min - origin);
+        let (glide, born) = self.cards.entry(self.doc.slides[i].id).or_insert_with(|| (anim::Glide::at(to), if calm { f64::NEG_INFINITY } else { ctx.input(|i| i.time) }));
+        let shift = glide.go(&ctx, to) - to;
+        let grown = anim::since(&ctx, *born, anim::CALM);
+        let spot = r;
+        let (full, r) = (full.translate(shift), Rect::from_center_size(r.center() + shift, r.size() * (0.8 + 0.2 * grown)));
         if ui.is_rect_visible(full) {
             let px = (w * ui.ctx().pixels_per_point()).round().max(16.0) as u32;
             let p = ui.painter().clone();
             let s = self.doc.slides[i].clone();
             if let Some(t) = self.thumb(ui.ctx(), i, px) {
-                let tint = if s.hidden { Color32::from_white_alpha(90) } else { Color32::WHITE };
+                let tint = if s.hidden { Color32::from_white_alpha(90) } else { Color32::WHITE }.gamma_multiply(grown);
                 p.image(t, r, Rect::from_min_max(pos2(0.0, 0.0), pos2(1.0, 1.0)), tint);
             }
             let on = i == self.cur;
-            let edge = if on { Line::new(2.5, BLUE) } else if resp.hovered() { Line::new(1.5, BLUE.gamma_multiply(0.5)) } else { Line::new(1.0, Color32::from_gray(170)) };
+            let (now, over) = (ctx.animate_bool(resp.id.with("on"), on), ctx.animate_bool(resp.id.with("over"), resp.hovered()));
+            let color = anim::mix(anim::mix(Color32::from_gray(170), BLUE.gamma_multiply(0.5), over), BLUE, now);
+            let edge = Line::new((1.0 + 0.5 * over).max(1.0 + 1.5 * now), color.gamma_multiply(grown));
             p.rect_stroke(r, 2.0, edge, egui::StrokeKind::Outside);
             let c = if on { BLUE } else { ui.visuals().weak_text_color() };
             p.text(pos2(full.left() + 10.0, r.top() + 2.0), egui::Align2::CENTER_TOP, i + 1, FontId::proportional(12.0), c);
@@ -373,7 +398,27 @@ impl App {
                 mark(icon::STAR);
             }
         }
-        (resp, r)
+        (resp, spot)
+    }
+    /// Call before showing the cards. Returns whether they should all just be there.
+    fn cards_start(&mut self, w: f32) -> bool {
+        // At another size, everything has a new place at once.
+        if (self.cards_width - w).abs() > 0.1 {
+            self.cards_width = w;
+            self.cards.clear();
+        }
+        let calm = self.cards.is_empty();
+        let ids: std::collections::HashSet<Id> = self.doc.slides.iter().map(|s| s.id).collect();
+        self.cards.retain(|id, _| ids.contains(id));
+        calm
+    }
+    /// The slide being dragged, next to the pointer.
+    fn carried(&mut self, ui: &Ui, i: usize, w: f32, p: Pos2) {
+        let px = (w * ui.ctx().pixels_per_point()).round().max(16.0) as u32;
+        let Some(t) = self.thumb(ui.ctx(), i, px) else { return };
+        let r = Rect::from_min_size(p + vec2(12.0, 8.0), vec2(w, w * self.doc.height / self.doc.width) * 0.55);
+        ui.painter().rect_filled(r.translate(vec2(0.0, 3.0)).expand(2.0), 4.0, Color32::from_black_alpha(40));
+        ui.painter().image(t, r, Rect::from_min_max(pos2(0.0, 0.0), pos2(1.0, 1.0)), Color32::from_white_alpha(225));
     }
 
     fn card_events(&mut self, ui: &mut Ui, i: usize, resp: &egui::Response) {
@@ -443,8 +488,9 @@ impl App {
             ui.spacing_mut().item_spacing.y = 2.0;
             let mut rects = vec![];
             let mut dropped = None;
+            let (calm, origin) = (self.cards_start(w), ui.min_rect().min);
             for i in 0..self.doc.slides.len() {
-                let (resp, r) = self.slide_card(ui, i, w);
+                let (resp, r) = self.slide_card(ui, i, w, origin, calm);
                 if i == self.cur && self.scroll_to_cur {
                     resp.scroll_to_me(None);
                     self.scroll_to_cur = false;
@@ -465,6 +511,9 @@ impl App {
                 } else if !done && to != from {
                     ui.painter().hline(rects[0].x_range(), y, Line::new(3.0, BLUE));
                 }
+                if !done {
+                    self.carried(ui, from, w, p);
+                }
             }
         });
     }
@@ -477,11 +526,12 @@ impl App {
             let mut rects: Vec<Rect> = vec![];
             let mut dropped = None;
             let n = self.doc.slides.len();
+            let (calm, origin) = (self.cards_start(w), ui.min_rect().min);
             for start in (0..n).step_by(across) {
                 ui.horizontal(|ui| {
                     ui.spacing_mut().item_spacing.x = 10.0;
                     for i in start..(start + across).min(n) {
-                        let (resp, r) = self.slide_card(ui, i, w);
+                        let (resp, r) = self.slide_card(ui, i, w, origin, calm);
                         self.card_events(ui, i, &resp);
                         if resp.double_clicked() {
                             self.sorter = false;
@@ -502,6 +552,9 @@ impl App {
                 } else if !done && to != from {
                     let (x, r) = if gap < rects.len() { (rects[gap].left() - 8.0, rects[gap]) } else { (rects[gap - 1].right() + 8.0, rects[gap - 1]) };
                     ui.painter().vline(x, r.y_range(), Line::new(3.0, BLUE));
+                }
+                if !done {
+                    self.carried(ui, from, w, p);
                 }
             }
         });
@@ -527,9 +580,15 @@ impl App {
             let now = ui.input(|i| i.time);
             if let Some((t, at)) = &self.toast {
                 if now - at < 5.0 {
+                    let left = 5.0 - (now - at) as f32;
+                    let mut shown = anim::since(ui.ctx(), *at, anim::CALM);
+                    if anim::is_on(ui.ctx()) && left < 0.4 {
+                        shown = left / 0.4;
+                        ui.ctx().request_repaint();
+                    }
                     ui.separator();
-                    ui.label(RichText::new(t).color(BLUE));
-                    ui.ctx().request_repaint_after(std::time::Duration::from_millis(500));
+                    ui.label(RichText::new(t).color(BLUE.gamma_multiply(shown)));
+                    ui.ctx().request_repaint_after_secs((left - 0.4).max(0.02));
                 } else {
                     self.toast = None;
                 }
@@ -598,8 +657,18 @@ impl App {
     // ---------- dialogs ----------
 
     pub(super) fn dialogs(&mut self, ctx: &egui::Context) {
-        let Some(d) = self.dialog.clone() else { return };
-        let r = egui::Modal::new(egui::Id::unique("dialog")).show(ctx, |ui| {
+        let id = egui::Id::unique("dialog");
+        let seen = anim::changed(ctx, id.with("open"), self.dialog.is_some(), anim::CALM);
+        let Some(d) = self.dialog.clone() else {
+            if seen < 1.0 {
+                let p = ctx.layer_painter(egui::LayerId::new(egui::Order::Foreground, id.with("shade")));
+                p.rect_filled(ctx.content_rect(), 0.0, Color32::from_black_alpha((100.0 * (1.0 - seen)) as u8));
+            }
+            return;
+        };
+        // Rises a little while it fades in.
+        let area = egui::Modal::default_area(id).anchor(egui::Align2::CENTER_CENTER, vec2(0.0, 16.0 * (1.0 - seen)));
+        let r = egui::Modal::new(id).area(area).show(ctx, |ui| {
             ui.set_max_width(480.0);
             match &d {
                 Dialog::Unsaved(after) => {

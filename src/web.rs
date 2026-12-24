@@ -23,6 +23,7 @@ extern "C" {
     fn load_text(key: &str) -> Option<String>;
     fn save_text(key: &str, text: &str);
     pub fn is_mac() -> bool;
+    pub fn less_motion() -> bool;
     fn title(text: &str);
 }
 

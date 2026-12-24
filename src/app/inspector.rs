@@ -1,6 +1,6 @@
 //! The panel on the right: properties of the selection, the slide, and motion.
 use super::widgets::{self, Named, choice, color, color_req, heading, icon, number, percent, row, tool};
-use super::{App, Cmd, Tab, Tool};
+use super::{App, Cmd, Tab, Tool, anim};
 use crate::geom;
 use crate::layouts::{self, LAYOUTS};
 use crate::model::*;
@@ -64,14 +64,25 @@ impl App {
     pub(super) fn inspector(&mut self, ui: &mut Ui) {
         ui.add_space(2.0);
         ui.horizontal(|ui| {
+            // The mark behind the open tab slides along instead of the tabs lighting up.
+            let (back, left) = (ui.painter().add(egui::Shape::Noop), ui.min_rect().left());
+            let fill = std::mem::replace(&mut ui.visuals_mut().selection.bg_fill, egui::Color32::TRANSPARENT);
             for (t, n) in [(Tab::Format, "Format"), (Tab::Slide, "Slide"), (Tab::Motion, "Motion")] {
-                ui.selectable_value(&mut self.tab, t, n);
+                let r = ui.selectable_value(&mut self.tab, t, n);
+                if self.tab == t {
+                    let to = vec2(r.rect.left() - left, r.rect.right() - left);
+                    let x = self.tab_mark.get_or_insert(anim::Glide::at(to)).go(ui.ctx(), to);
+                    let mark = egui::Rect::from_x_y_ranges(left + x.x..=left + x.y, r.rect.y_range());
+                    ui.painter().set(back, egui::Shape::rect_filled(mark, 5.0, fill));
+                }
             }
         });
+        let seen = anim::changed(ui.ctx(), egui::Id::unique("open tab"), self.tab as u8, anim::CALM);
         ui.separator();
         egui::ScrollArea::vertical().auto_shrink(false).show(ui, |ui| {
             // Leave room for the scroll bar.
             ui.set_max_width(ui.available_width() - 8.0);
+            ui.multiply_opacity(0.2 + 0.8 * seen);
             match self.tab {
                 Tab::Format => self.format_tab(ui),
                 Tab::Slide => self.slide_tab(ui),
