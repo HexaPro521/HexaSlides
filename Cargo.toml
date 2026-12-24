@@ -31,6 +31,9 @@ skia = ["dep:skia-safe"]
 [target.'cfg(not(windows))'.dependencies]
 skia-safe = { version = "0.159.0", features = ["textlayout"] }
 
+[target.'cfg(target_os = "macos")'.dependencies]
+winit = { version = "0.30.13", default-features = false }
+
 [target.'cfg(windows)'.dependencies]
 windows-numerics = "0.3.1"
 

@@ -34,7 +34,16 @@ fn main() {
     if let Ok(i) = eframe::icon_data::from_png_bytes(include_bytes!("../assets/icon.png")) {
         viewport = viewport.with_icon(i);
     }
-    let options = eframe::NativeOptions { viewport, ..Default::default() };
+    #[allow(unused_mut)]
+    let mut options = eframe::NativeOptions { viewport, ..Default::default() };
+    #[cfg(target_os = "macos")]
+    {
+        use winit::platform::macos::EventLoopBuilderExtMacOS;
+        // The standard menu would take Command+Q and quit without asking to save.
+        options.event_loop_builder = Some(Box::new(|b| {
+            b.with_default_menu(false);
+        }));
+    }
     let open = args.into_iter().nth(show as usize);
     let run = eframe::run_native("HexaSlides", options, Box::new(move |cc| {
         let mut app = App::new(&cc.egui_ctx, true, open)?;

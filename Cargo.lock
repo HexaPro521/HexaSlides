@@ -1551,6 +1551,7 @@ dependencies = [
  "skia-safe",
  "windows",
  "windows-numerics",
+ "winit",
  "winresource",
  "zip",
 ]
