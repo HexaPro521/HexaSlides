@@ -162,7 +162,7 @@ pub struct App {
 impl App {
     /// `persist` turns on settings, recovery files and everything else outside the document.
     pub fn new(ctx: &egui::Context, persist: bool, open: Option<PathBuf>) -> Result<Self, String> {
-        let r = Renderer::new().map_err(|e| format!("Direct2D could not be started: {e}"))?;
+        let r = Renderer::new().map_err(|e| format!("The drawing engine could not be started: {e}"))?;
         let settings = if persist { Settings::load() } else { Settings::default() };
         widgets::setup(ctx, settings.dark);
         let doc = Document::starter();
@@ -1128,6 +1128,14 @@ impl App {
         const CA: Modifiers = Modifiers::COMMAND.plus(Modifiers::ALT);
         const N: Modifiers = Modifiers::NONE;
         let typing = self.typing_elsewhere(ctx);
+        if cfg!(target_os = "macos") {
+            // Function keys are awkward to reach on a Mac.
+            if ctx.input_mut(|i| i.consume_key(CS, Key::Enter)) {
+                self.run(PlayStart, ctx);
+            } else if ctx.input_mut(|i| i.consume_key(C, Key::Enter)) {
+                self.run(PlayHere, ctx);
+            }
+        }
         // Shift variants come first because plain ones also match with Shift held.
         let global = [
             (CS, Key::S, SaveAs), (C, Key::S, Save), (C, Key::N, New), (C, Key::O, Open), (CS, Key::E, ExportPdf),
@@ -1260,7 +1268,11 @@ impl eframe::App for App {
     }
     fn on_exit(&mut self) {
         self.save_settings();
-        // Dropping the recovery file here marks a clean exit.
-        self.recovery = None;
+        // The system can end the program without asking, for example when it shuts down.
+        match self.recovery.take() {
+            Some(r) if self.dirty && !self.closing => r.leave(&self.doc),
+            // Dropping it marks a clean exit.
+            r => drop(r),
+        }
     }
 }

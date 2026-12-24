@@ -6,7 +6,9 @@ use std::sync::Arc;
 pub const BLUE: Color32 = Color32::from_rgb(59, 91, 219);
 
 /// Glyphs of the Windows icon font (Segoe Fluent Icons / MDL2 Assets).
+#[cfg(not(portable))]
 pub mod icon {
+    pub const STAR: &str = "\u{E734}";
     pub const UNDO: &str = "\u{E7A7}";
     pub const REDO: &str = "\u{E7A6}";
     pub const SAVE: &str = "\u{E74E}";
@@ -40,6 +42,48 @@ pub mod icon {
     pub const HIDDEN: &str = "\u{ED1A}";
 }
 
+/// The same glyphs in the Phosphor icon font, which is part of the program.
+#[cfg(portable)]
+pub mod icon {
+    pub const UNDO: &str = "\u{E08A}";
+    pub const REDO: &str = "\u{E08C}";
+    pub const SAVE: &str = "\u{E248}";
+    pub const DELETE: &str = "\u{E4A6}";
+    pub const BOLD: &str = "\u{E5BE}";
+    pub const ITALIC: &str = "\u{E5C0}";
+    pub const UNDERLINE: &str = "\u{E5C4}";
+    pub const STRIKE: &str = "\u{E5C2}";
+    pub const LEFT: &str = "\u{E484}";
+    pub const CENTER: &str = "\u{E480}";
+    pub const RIGHT: &str = "\u{E486}";
+    pub const BULLETS: &str = "\u{E2F2}";
+    pub const PICTURE: &str = "\u{E2CA}";
+    pub const PLAY: &str = "\u{E3D0}";
+    pub const TEXT: &str = "\u{E48A}";
+    pub const PEN: &str = "\u{E3B4}";
+    pub const TABLE: &str = "\u{E476}";
+    pub const CHART: &str = "\u{E150}";
+    pub const SELECT: &str = "\u{E1DC}";
+    pub const SHAPES: &str = "\u{EC5E}";
+    pub const LINE: &str = "\u{E6D2}";
+    pub const LOCK: &str = "\u{E2FA}";
+    pub const UNLOCK: &str = "\u{E306}";
+    pub const UP: &str = "\u{E13C}";
+    pub const DOWN: &str = "\u{E136}";
+    pub const FIT: &str = "\u{E1D0}";
+    pub const GRID: &str = "\u{E464}";
+    pub const CLOSE: &str = "\u{E4F6}";
+    pub const NEXT: &str = "\u{E13A}";
+    pub const PREV: &str = "\u{E138}";
+    pub const HIDDEN: &str = "\u{E224}";
+    pub const STAR: &str = "\u{E46A}";
+}
+
+/// Names of keys as this system shows them.
+pub fn keys(s: &str) -> String {
+    if cfg!(target_os = "macos") { s.replace("Ctrl", "⌘").replace("Shift", "⇧").replace("Alt", "⌥").replace("⌘+", "⌘").replace("⇧+", "⇧").replace("⌥+", "⌥") } else { s.into() }
+}
+
 pub fn icons() -> FontFamily {
     FontFamily::Name("icons".into())
 }
@@ -49,16 +93,23 @@ pub fn glyph(s: &str) -> RichText {
 
 pub fn setup(ctx: &egui::Context, dark: bool) {
     let mut fonts = egui::FontDefinitions::default();
-    let dir = std::env::var("WINDIR").unwrap_or("C:\\Windows".into()) + "\\Fonts\\";
-    let read = |n: &str| std::fs::read(format!("{dir}{n}")).ok();
-    let base: Vec<String> = fonts.families[&FontFamily::Proportional].clone();
-    if let Some(b) = read("segoeui.ttf") {
-        fonts.font_data.insert("segoe".into(), Arc::new(FontData::from_owned(b)));
-        fonts.families.get_mut(&FontFamily::Proportional).unwrap().insert(0, "segoe".into());
+    let mut family = fonts.families[&FontFamily::Proportional].clone();
+    #[cfg(not(portable))]
+    {
+        let dir = std::env::var("WINDIR").unwrap_or("C:\\Windows".into()) + "\\Fonts\\";
+        let read = |n: &str| std::fs::read(format!("{dir}{n}")).ok();
+        if let Some(b) = read("segoeui.ttf") {
+            fonts.font_data.insert("segoe".into(), Arc::new(FontData::from_owned(b)));
+            fonts.families.get_mut(&FontFamily::Proportional).unwrap().insert(0, "segoe".into());
+        }
+        if let Some(b) = read("SegoeIcons.ttf").or_else(|| read("segmdl2.ttf")) {
+            fonts.font_data.insert("icons".into(), Arc::new(FontData::from_owned(b)));
+            family.insert(0, "icons".into());
+        }
     }
-    let mut family = base;
-    if let Some(b) = read("SegoeIcons.ttf").or_else(|| read("segmdl2.ttf")) {
-        fonts.font_data.insert("icons".into(), Arc::new(FontData::from_owned(b)));
+    #[cfg(portable)]
+    {
+        fonts.font_data.insert("icons".into(), Arc::new(FontData::from_static(include_bytes!("../../assets/Phosphor.ttf"))));
         family.insert(0, "icons".into());
     }
     fonts.families.insert(icons(), family);
@@ -96,7 +147,7 @@ pub fn setup(ctx: &egui::Context, dark: bool) {
 /// A flat icon button.
 pub fn tool(ui: &mut Ui, g: &str, tip: &str, on: bool, enabled: bool) -> bool {
     let b = egui::Button::new(glyph(g)).selected(on).frame_when_inactive(on).min_size(Vec2::splat(28.0));
-    let r = ui.add_enabled(enabled, b).on_hover_text(tip).on_disabled_hover_text(tip);
+    let r = ui.add_enabled(enabled, b).on_hover_text(keys(tip)).on_disabled_hover_text(keys(tip));
     r.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, enabled, tip));
     r.clicked()
 }

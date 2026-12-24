@@ -1,4 +1,4 @@
-#![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
+#![cfg_attr(all(windows, not(debug_assertions)), windows_subsystem = "windows")]
 use eframe::egui;
 use hexaslides::{app::App, export, render::Renderer, storage};
 use std::path::PathBuf;
@@ -30,7 +30,7 @@ fn main() {
         return;
     }
     let show = args.first().is_some_and(|a| a.as_os_str() == "--show");
-    let mut viewport = egui::ViewportBuilder::default().with_title("HexaSlides").with_inner_size([1360.0, 820.0]).with_min_inner_size([900.0, 560.0]).with_drag_and_drop(true);
+    let mut viewport = egui::ViewportBuilder::default().with_title("HexaSlides").with_app_id("hexaslides").with_inner_size([1360.0, 820.0]).with_min_inner_size([900.0, 560.0]).with_drag_and_drop(true);
     if let Ok(i) = eframe::icon_data::from_png_bytes(include_bytes!("../assets/icon.png")) {
         viewport = viewport.with_icon(i);
     }

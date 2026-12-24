@@ -1,13 +1,16 @@
-# Pushing a tag such as v1.0.0 builds the program for each kind of Windows PC, checks that it
-# runs, and adds it to a draft release of that name.
+# Pushing a tag such as v1.1.0 builds the program for Windows, Linux and macOS, checks that it
+# runs, and adds it to a draft release of that name. Pushing a branch called try/windows,
+# try/linux or try/macos does the same for one system, without a release.
 name: Release
 on:
   push:
     tags: ["v*"]
+    branches: ["try/**"]
 permissions:
   contents: write
 jobs:
-  build:
+  windows:
+    if: github.ref_type == 'tag' || github.ref_name == 'try/windows'
     strategy:
       fail-fast: false
       matrix:
@@ -46,7 +49,100 @@ jobs:
       - uses: actions/upload-artifact@v4
         with: { name: "pictures-${{ matrix.name }}", path: pictures, retention-days: 5 }
       - name: Add to the draft release
+        if: github.ref_type == 'tag'
         run: |
           $file = "HexaSlides-$("${{ github.ref_name }}".TrimStart('v'))-windows-${{ matrix.name }}.exe"
           Copy-Item "target/${{ matrix.target }}/release/hexaslides.exe" $file
           gh release upload "${{ github.ref_name }}" $file --clobber
+
+  linux:
+    if: github.ref_type == 'tag' || github.ref_name == 'try/linux'
+    strategy:
+      fail-fast: false
+      matrix:
+        # The oldest system offered, as programs built here also run on newer ones.
+        os: [ubuntu-22.04, ubuntu-22.04-arm]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 45
+    env:
+      GH_TOKEN: ${{ github.token }}
+      HEXA_OUT: ${{ github.workspace }}/pictures
+    steps:
+      - uses: actions/checkout@v4
+      - run: |
+          rustup toolchain install stable --profile minimal --no-self-update
+          rustup default stable
+          sudo apt-get update -q
+          sudo apt-get install -qy libfontconfig1-dev libfreetype-dev xvfb x11-apps imagemagick xdotool mesa-vulkan-drivers \
+            fonts-crosextra-carlito fonts-crosextra-caladea fonts-liberation fonts-noto-core fonts-noto-cjk fonts-dejavu-core
+          mkdir pictures
+      - run: cargo build --release --locked
+      - run: cargo test --release --locked
+      - name: Package
+        run: |
+          version=$(sed -n 's/^version = "\(.*\)"/\1/p' Cargo.toml | head -1)
+          sh packaging/linux.sh target/release/hexaslides "$version"
+          sudo apt-get install -qy "./$(ls dist/*.deb)"
+          ldd /usr/bin/hexaslides
+      - name: Check that the installed program runs
+        run: |
+          hexaslides --convert tests/sample.pptx again.pptx
+          hexaslides --convert tests/sample.pptx pictures/sample.pdf
+          hexaslides --convert tests/sample.pptx pictures/sample
+          # The sample has six slides, one of them hidden.
+          test "$(ls pictures/sample/*.png | wc -l)" = 5
+          head -c 4 pictures/sample.pdf | grep -q %PDF
+          xvfb-run -a -s "-screen 0 1400x900x24" sh -c '
+            hexaslides tests/sample.pptx & p=$!
+            sleep 12
+            import -window root pictures/window.png
+            kill -0 $p
+            kill $p'
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with: { name: "${{ matrix.os }}", path: "pictures\ndist", retention-days: 5 }
+      - name: Add to the draft release
+        if: github.ref_type == 'tag'
+        run: gh release upload "$GITHUB_REF_NAME" dist/* --clobber
+
+  macos:
+    if: github.ref_type == 'tag' || github.ref_name == 'try/macos'
+    runs-on: macos-latest
+    timeout-minutes: 45
+    env:
+      GH_TOKEN: ${{ github.token }}
+      HEXA_OUT: ${{ github.workspace }}/pictures
+      MACOSX_DEPLOYMENT_TARGET: "12.0"
+    steps:
+      - uses: actions/checkout@v4
+      - run: |
+          rustup toolchain install stable --profile minimal --no-self-update
+          rustup default stable
+          rustup target add aarch64-apple-darwin x86_64-apple-darwin
+          mkdir pictures
+      - run: cargo build --release --locked --target aarch64-apple-darwin --target x86_64-apple-darwin
+      - run: cargo test --release --locked --target aarch64-apple-darwin
+      - name: Package
+        run: |
+          version=$(sed -n 's/^version = "\(.*\)"/\1/p' Cargo.toml | head -1)
+          sh packaging/macos.sh "$version" target/{aarch64,x86_64}-apple-darwin/release/hexaslides
+          lipo -info dist/HexaSlides.app/Contents/MacOS/hexaslides
+      - name: Check that it runs
+        run: |
+          exe=dist/HexaSlides.app/Contents/MacOS/hexaslides
+          $exe --convert tests/sample.pptx again.pptx
+          $exe --convert tests/sample.pptx pictures/sample.pdf
+          $exe --convert tests/sample.pptx pictures/sample
+          # The sample has six slides, one of them hidden.
+          test "$(ls pictures/sample/*.png | wc -l)" -eq 5
+          open dist/HexaSlides.app --args "$PWD/tests/sample.pptx"
+          sleep 12
+          screencapture -x pictures/window.png || echo "no picture of the screen"
+          pgrep -x hexaslides
+          pkill -x hexaslides
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with: { name: macos, path: "pictures\ndist/*.zip", retention-days: 5 }
+      - name: Add to the draft release
+        if: github.ref_type == 'tag'
+        run: gh release upload "$GITHUB_REF_NAME" dist/*.zip --clobber

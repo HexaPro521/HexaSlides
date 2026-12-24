@@ -179,11 +179,11 @@ impl App {
                 }
             }
             for (t, tip, on, c) in [("x²", "Superscript (Ctrl+.)", s.script == 1, Super), ("x₂", "Subscript (Ctrl+,)", s.script == -1, Sub)] {
-                if ui.selectable_label(on, t).on_hover_text(tip).clicked() {
+                if ui.selectable_label(on, t).on_hover_text(widgets::keys(tip)).clicked() {
                     run = Some(c);
                 }
             }
-            if ui.button("Clear").on_hover_text("Clear formatting (Ctrl+Space)").clicked() {
+            if ui.button("Clear").on_hover_text(widgets::keys("Clear formatting (Ctrl+Space)")).clicked() {
                 run = Some(ClearFormat);
             }
         });

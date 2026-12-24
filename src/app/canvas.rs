@@ -1024,11 +1024,21 @@ impl App {
             }
             app.type_text("");
         };
+        // Word by word is Option on a Mac, where Command goes to the ends of lines and texts.
+        let mac = cfg!(target_os = "macos");
+        let word = if mac { m.alt } else { m.command };
+        let key = match key {
+            Key::ArrowLeft if mac && m.command => Key::Home,
+            Key::ArrowRight if mac && m.command => Key::End,
+            k => k,
+        };
         let target = match key {
-            Key::ArrowLeft if m.command => textedit::word_left(&b, c),
+            Key::ArrowUp if mac && m.command => Pos::default(),
+            Key::ArrowDown if mac && m.command => textedit::end(&b),
+            Key::ArrowLeft if word => textedit::word_left(&b, c),
             Key::ArrowLeft if a != z && !m.shift => a,
             Key::ArrowLeft => textedit::left(&b, c),
-            Key::ArrowRight if m.command => textedit::word_right(&b, c),
+            Key::ArrowRight if word => textedit::word_right(&b, c),
             Key::ArrowRight if a != z && !m.shift => z,
             Key::ArrowRight => textedit::right(&b, c),
             Key::ArrowUp | Key::ArrowDown => {
@@ -1044,8 +1054,8 @@ impl App {
                 (e.goal, e.style) = (Some(x), None);
                 return;
             }
-            Key::Home if m.command => Pos::default(),
-            Key::End if m.command => textedit::end(&b),
+            Key::Home if m.command && !mac => Pos::default(),
+            Key::End if m.command && !mac => textedit::end(&b),
             Key::Home | Key::End => {
                 let Some((l, _)) = self.laid(ed.id, ed.cell) else { return };
                 let (_, y, h) = l.caret(c);
@@ -1059,11 +1069,11 @@ impl App {
                 } else if a == z && c.ch == 0 && p.level > 0 {
                     self.repara(|p| p.level -= 1);
                 } else {
-                    cut(self, if m.command { textedit::word_left(&b, c) } else { textedit::left(&b, c) });
+                    cut(self, if word { textedit::word_left(&b, c) } else { textedit::left(&b, c) });
                 }
                 return;
             }
-            Key::Delete => return cut(self, if m.command { textedit::word_right(&b, c) } else { textedit::right(&b, c) }),
+            Key::Delete => return cut(self, if word { textedit::word_right(&b, c) } else { textedit::right(&b, c) }),
             Key::Enter if m.shift => return self.type_text("\u{2028}"),
             Key::Enter => {
                 if a == z && b.paras[c.para].is_empty() && b.paras[c.para].list != List::None {

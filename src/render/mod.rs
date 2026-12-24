@@ -1,22 +1,97 @@
-//! Draws slides with Direct2D and DirectWrite. The canvas, thumbnails, slide show, picture
-//! export and PDF export all go through `Renderer::draw_slide`.
+//! Draws slides. The canvas, thumbnails, slide show, picture export and PDF export all go
+//! through `Renderer::draw_slide`, which uses one of two engines: Direct2D on Windows, and Skia
+//! everywhere else (or on Windows with the `skia` feature, to compare the two).
 use crate::geom;
 use crate::layouts;
 use crate::model::*;
 use crate::textedit::Pos;
-use std::cell::RefCell;
 use std::collections::{HashMap, HashSet};
-use std::mem::ManuallyDrop;
-use windows::Win32::Foundation::HMODULE;
-use windows::Win32::Graphics::Direct2D::Common::*;
-use windows::Win32::Graphics::Direct2D::*;
-use windows::Win32::Graphics::Direct3D::*;
-use windows::Win32::Graphics::Direct3D11::*;
-use windows::Win32::Graphics::DirectWrite::*;
-use windows::Win32::Graphics::Dxgi::Common::*;
-use windows::Win32::Graphics::Dxgi::IDXGIDevice;
-use windows::core::{BOOL, HSTRING, Interface, Result, w};
-use windows_numerics::{Matrix3x2, Vector2};
+
+#[cfg(not(portable))]
+#[path = "d2d.rs"]
+mod gfx;
+#[cfg(portable)]
+#[path = "skia.rs"]
+mod gfx;
+
+pub use gfx::{Error, pdf};
+use gfx::{Gfx, Image, Path};
+type Result<T> = std::result::Result<T, Error>;
+
+/// Family names with the weights each family has.
+type FaceList = Vec<(String, HashSet<i32>)>;
+
+/// x' = a x + c y + x0, y' = b x + d y + y0
+#[derive(Clone, Copy)]
+struct Mat {
+    a: f32,
+    b: f32,
+    c: f32,
+    d: f32,
+    x: f32,
+    y: f32,
+}
+impl Mat {
+    const ID: Self = Self { a: 1.0, b: 0.0, c: 0.0, d: 1.0, x: 0.0, y: 0.0 };
+}
+enum Paint {
+    Solid([f32; 4]),
+    Linear { from: (f32, f32), to: (f32, f32), stops: Vec<(f32, [f32; 4])> },
+    Radial { center: (f32, f32), radii: (f32, f32), stops: Vec<(f32, [f32; 4])> },
+}
+/// The shadow of a group.
+struct Shade {
+    sigma: f32,
+    color: [f32; 4],
+    offset: (f32, f32),
+}
+/// Text of one style. `len` counts UTF-16 units; `full` is the size before `script` shrinks it.
+struct Span<'a> {
+    len: u32,
+    family: &'a str,
+    weight: i32,
+    full: f32,
+    script: i8,
+    italic: bool,
+    underline: bool,
+    strike: bool,
+    color: [f32; 4],
+}
+impl Span<'_> {
+    fn size(&self) -> f32 {
+        (self.full * if self.script != 0 { 0.65 } else { 1.0 }).max(0.5)
+    }
+}
+/// How a paragraph is set. `line` is the line spacing, 1 being single.
+struct Block {
+    width: f32,
+    align: Align,
+    line: f32,
+    tab: f32,
+    wrap: bool,
+}
+/// How far raised or lowered text moves down.
+fn shift(script: i8, size: f32) -> f32 {
+    match script {
+        1 => -size * 0.33,
+        -1 => size * 0.12,
+        _ => 0.0,
+    }
+}
+/// Lengths of dashes and gaps, in line widths.
+fn dashes(d: Dash) -> Option<&'static [f32]> {
+    match d {
+        Dash::Solid => None,
+        Dash::Dash => Some(&[4.0, 3.0]),
+        Dash::Dot => Some(&[1.0, 2.0]),
+        Dash::DashDot => Some(&[4.0, 3.0, 1.0, 3.0]),
+        Dash::LongDash => Some(&[8.0, 3.0]),
+    }
+}
+/// Whether the figure that `rest` continues is closed.
+fn closes(rest: &[PathCmd]) -> bool {
+    rest.iter().take_while(|c| !matches!(c, PathCmd::M(..))).any(|c| *c == PathCmd::Z)
+}
 
 /// Places the slide on the target: pixel = slide point * scale + (x, y).
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -52,31 +127,19 @@ pub struct Opts<'a> {
     pub editing: Option<(Id, Option<(usize, usize)>)>,
 }
 
-fn mat(m11: f32, m12: f32, m21: f32, m22: f32, dx: f32, dy: f32) -> Matrix3x2 {
-    Matrix3x2 { M11: m11, M12: m12, M21: m21, M22: m22, M31: dx, M32: dy }
+fn mat(a: f32, b: f32, c: f32, d: f32, x: f32, y: f32) -> Mat {
+    Mat { a, b, c, d, x, y }
 }
-fn mul(a: &Matrix3x2, b: &Matrix3x2) -> Matrix3x2 {
+/// First `a`, then `b`.
+fn mul(a: &Mat, b: &Mat) -> Mat {
     mat(
-        a.M11 * b.M11 + a.M12 * b.M21,
-        a.M11 * b.M12 + a.M12 * b.M22,
-        a.M21 * b.M11 + a.M22 * b.M21,
-        a.M21 * b.M12 + a.M22 * b.M22,
-        a.M31 * b.M11 + a.M32 * b.M21 + b.M31,
-        a.M31 * b.M12 + a.M32 * b.M22 + b.M32,
+        a.a * b.a + a.b * b.c,
+        a.a * b.b + a.b * b.d,
+        a.c * b.a + a.d * b.c,
+        a.c * b.b + a.d * b.d,
+        a.x * b.a + a.y * b.c + b.x,
+        a.x * b.b + a.y * b.d + b.y,
     )
-}
-const IDENTITY: Matrix3x2 = Matrix3x2 { M11: 1.0, M12: 0.0, M21: 0.0, M22: 1.0, M31: 0.0, M32: 0.0 };
-fn v2(x: f32, y: f32) -> Vector2 {
-    Vector2 { X: x, Y: y }
-}
-fn rectf(x: f32, y: f32, w: f32, h: f32) -> D2D_RECT_F {
-    D2D_RECT_F { left: x, top: y, right: x + w, bottom: y + h }
-}
-fn colorf(c: [f32; 4]) -> D2D1_COLOR_F {
-    D2D1_COLOR_F { r: c[0], g: c[1], b: c[2], a: c[3] }
-}
-fn range(start: u32, length: u32) -> DWRITE_TEXT_RANGE {
-    DWRITE_TEXT_RANGE { startPosition: start, length }
 }
 
 /// Left margin and hanging indent of a paragraph whose text has this size.
@@ -86,8 +149,8 @@ pub fn indent(p: &Para, size: f32) -> (f32, f32) {
 }
 
 pub struct LaidPara {
-    layout: IDWriteTextLayout,
-    marker: Option<IDWriteTextLayout>,
+    layout: gfx::Layout,
+    marker: Option<gfx::Layout>,
     pub x: f32,
     pub y: f32,
     pub h: f32,
@@ -108,17 +171,13 @@ impl LaidText {
     pub fn caret(&self, p: Pos) -> (f32, f32, f32) {
         let q = &self.paras[p.para.min(self.paras.len() - 1)];
         let off = q.offs[p.ch.min(q.offs.len() - 1)];
-        let (mut x, mut y, mut m) = (0.0, 0.0, DWRITE_HIT_TEST_METRICS::default());
-        unsafe { q.layout.HitTestTextPosition(off, false, &mut x, &mut y, &mut m).ok() };
-        (q.x + x, q.y + y, m.height)
+        let (x, y, h) = q.layout.caret(off);
+        (q.x + x, q.y + y, h)
     }
     pub fn hit(&self, x: f32, y: f32) -> Pos {
         let i = self.paras.iter().rposition(|p| y >= p.y).unwrap_or(0);
         let q = &self.paras[i];
-        let (mut trail, mut inside, mut m) = (BOOL(0), BOOL(0), DWRITE_HIT_TEST_METRICS::default());
-        let y = (y - q.y).clamp(0.5, (q.h - 0.5).max(0.5));
-        unsafe { q.layout.HitTestPoint(x - q.x, y, &mut trail, &mut inside, &mut m).ok() };
-        let off = m.textPosition + if trail.as_bool() { m.length } else { 0 };
+        let off = q.layout.hit(x - q.x, (y - q.y).clamp(0.5, (q.h - 0.5).max(0.5)));
         Pos::new(i, q.offs.iter().position(|o| *o >= off).unwrap_or(q.offs.len() - 1))
     }
     /// Boxes (x, y, w, h) covering the text between two positions.
@@ -130,9 +189,7 @@ impl LaidText {
             let last = q.offs.len() - 1;
             let s = q.offs[if i == a.para { a.ch.min(last) } else { 0 }];
             let e = q.offs[if i == z.para { z.ch.min(last) } else { last }];
-            for m in hit_range(&q.layout, s, e - s) {
-                out.push([q.x + m.left, q.y + m.top, m.width, m.height]);
-            }
+            out.extend(q.layout.rects(s, e - s).iter().map(|r| [q.x + r[0], q.y + r[1], r[2], r[3]]));
             if i < z.para {
                 // Show that the line break is part of the selection.
                 let (x, y, h) = self.caret(Pos::new(i, last));
@@ -162,71 +219,30 @@ impl LaidText {
     }
 }
 
-fn hit_range(l: &IDWriteTextLayout, start: u32, len: u32) -> Vec<DWRITE_HIT_TEST_METRICS> {
-    if len == 0 {
-        return vec![];
-    }
-    let mut buf = vec![DWRITE_HIT_TEST_METRICS::default(); 16];
-    let mut n = 0;
-    unsafe {
-        if l.HitTestTextRange(start, len, 0.0, 0.0, Some(&mut buf), &mut n).is_err() {
-            buf.resize(n as usize, Default::default());
-            if l.HitTestTextRange(start, len, 0.0, 0.0, Some(&mut buf), &mut n).is_err() {
-                return vec![];
-            }
-        }
-    }
-    buf.truncate(n as usize);
-    buf
-}
-
 /// PowerPoint spaces lines at 1.2 times the font size, whatever the font asks for.
 const LINE_HEIGHT: f32 = 1.2;
-/// Families such as "Segoe UI Semibold" are weights of "Segoe UI" to DirectWrite.
+/// Families such as "Segoe UI Semibold" are weights of "Segoe UI" to the text engines.
 const WEIGHTS: [(&str, i32); 6] = [(" Semilight", 350), (" Light", 300), (" Medium", 500), (" Semibold", 600), (" SemiBold", 600), (" Black", 900)];
 
 pub struct Renderer {
-    factory: ID2D1Factory1,
-    pub(crate) device: ID2D1Device,
-    ctx: ID2D1DeviceContext,
-    dw: IDWriteFactory,
-    target: Option<(u32, u32, ID2D1Bitmap1, ID2D1Bitmap1)>,
-    images: HashMap<String, Option<ID2D1Bitmap1>>,
-    world: Matrix3x2,
+    g: Gfx,
+    images: HashMap<String, Option<Image>>,
+    world: Mat,
     /// Names offered to the user, weights included.
     fonts: Vec<String>,
     families: HashSet<String>,
-    heights: RefCell<HashMap<String, f32>>,
 }
 
 impl Renderer {
     pub fn new() -> Result<Self> {
-        unsafe {
-            let mut d3d: Option<ID3D11Device> = None;
-            for kind in [D3D_DRIVER_TYPE_HARDWARE, D3D_DRIVER_TYPE_WARP] {
-                let flags = D3D11_CREATE_DEVICE_BGRA_SUPPORT;
-                let r = D3D11CreateDevice(None, kind, HMODULE::default(), flags, None, D3D11_SDK_VERSION, Some(&mut d3d), None, None);
-                if r.is_ok() {
-                    break;
-                }
-                if kind == D3D_DRIVER_TYPE_WARP {
-                    r?;
-                }
-            }
-            let dxgi: IDXGIDevice = d3d.unwrap().cast()?;
-            let factory: ID2D1Factory1 = D2D1CreateFactory(D2D1_FACTORY_TYPE_SINGLE_THREADED, None)?;
-            let device = factory.CreateDevice(&dxgi)?;
-            let ctx = device.CreateDeviceContext(D2D1_DEVICE_CONTEXT_OPTIONS_NONE)?;
-            ctx.SetDpi(96.0, 96.0);
-            let dw: IDWriteFactory = DWriteCreateFactory(DWRITE_FACTORY_TYPE_SHARED)?;
-            let (families, fonts) = font_names(&dw);
-            Ok(Self { factory, device, ctx, dw, target: None, images: HashMap::new(), world: IDENTITY, fonts, families, heights: RefCell::default() })
-        }
+        let g = Gfx::new()?;
+        let (families, fonts) = font_names(g.faces());
+        Ok(Self { g, images: HashMap::new(), world: Mat::ID, fonts, families })
     }
     pub fn fonts(&self) -> &[String] {
         &self.fonts
     }
-    /// Splits a font name into the family and weight DirectWrite knows it by.
+    /// Splits a font name into the family and weight the engines know it by.
     fn family<'a>(&self, name: &'a str) -> (&'a str, i32) {
         let split = WEIGHTS.iter().find_map(|(s, w)| Some((name.strip_suffix(s)?, *w)));
         split.filter(|(f, _)| self.families.contains(*f)).unwrap_or((name, 400))
@@ -234,51 +250,14 @@ impl Renderer {
 
     // ---------- targets ----------
 
-    fn bitmap(&self, w: u32, h: u32, options: D2D1_BITMAP_OPTIONS, data: Option<(&[u8], u32)>) -> Result<ID2D1Bitmap1> {
-        let props = D2D1_BITMAP_PROPERTIES1 {
-            pixelFormat: D2D1_PIXEL_FORMAT { format: DXGI_FORMAT_B8G8R8A8_UNORM, alphaMode: D2D1_ALPHA_MODE_PREMULTIPLIED },
-            dpiX: 96.0,
-            dpiY: 96.0,
-            bitmapOptions: options,
-            colorContext: ManuallyDrop::new(None),
-        };
-        let (ptr, pitch) = data.map_or((None, 0), |d| (Some(d.0.as_ptr() as *const _), d.1));
-        unsafe { self.ctx.CreateBitmap(D2D_SIZE_U { width: w, height: h }, ptr, pitch, &props) }
-    }
-
     /// Renders a slide to premultiplied RGBA pixels.
     pub fn render(&mut self, doc: &Document, index: usize, w: u32, h: u32, view: View, opts: &Opts) -> Result<Vec<u8>> {
         let (w, h) = (w.clamp(1, 16384), h.clamp(1, 16384));
-        if self.target.as_ref().is_none_or(|t| t.0 != w || t.1 != h) {
-            self.target = None;
-            let t = self.bitmap(w, h, D2D1_BITMAP_OPTIONS_TARGET, None)?;
-            let s = self.bitmap(w, h, D2D1_BITMAP_OPTIONS_CPU_READ | D2D1_BITMAP_OPTIONS_CANNOT_DRAW, None)?;
-            self.target = Some((w, h, t, s));
-        }
-        let (_, _, target, staging) = self.target.clone().unwrap();
-        unsafe {
-            self.ctx.SetTarget(&target);
-            self.ctx.BeginDraw();
-            self.ctx.SetTransform(&IDENTITY);
-            self.ctx.Clear(Some(&colorf([0.0; 4])));
-            let drawn = self.draw_slide(doc, index, view, opts);
-            let ended = self.ctx.EndDraw(None, None);
-            self.ctx.SetTarget(None);
-            drawn?;
-            ended?;
-            staging.CopyFromBitmap(None, &target, None)?;
-            let map = staging.Map(D2D1_MAP_OPTIONS_READ)?;
-            let mut out = vec![0u8; (w * h * 4) as usize];
-            for y in 0..h as usize {
-                let src = std::slice::from_raw_parts(map.bits.add(y * map.pitch as usize), w as usize * 4);
-                let dst = &mut out[y * w as usize * 4..][..w as usize * 4];
-                for (d, s) in dst.chunks_exact_mut(4).zip(src.chunks_exact(4)) {
-                    d.copy_from_slice(&[s[2], s[1], s[0], s[3]]);
-                }
-            }
-            staging.Unmap()?;
-            Ok(out)
-        }
+        self.g.begin(w, h)?;
+        let drawn = self.draw_slide(doc, index, view, opts);
+        let px = self.g.finish();
+        drawn?;
+        px
     }
     /// The whole slide at a given pixel width.
     pub fn render_slide(&mut self, doc: &Document, index: usize, width: u32, opts: &Opts) -> Result<(u32, u32, Vec<u8>)> {
@@ -286,33 +265,16 @@ impl Renderer {
         let h = (doc.height * scale).round().max(1.0) as u32;
         Ok((width, h, self.render(doc, index, width, h, View { scale, x: 0.0, y: 0.0 }, opts)?))
     }
-    /// Records a slide as vector commands, for printing.
-    pub fn record(&mut self, doc: &Document, index: usize, scale: f32) -> Result<ID2D1CommandList> {
-        unsafe {
-            let list = self.ctx.CreateCommandList()?;
-            self.ctx.SetTarget(&list);
-            self.ctx.BeginDraw();
-            let drawn = self.draw_slide(doc, index, View { scale, x: 0.0, y: 0.0 }, &Opts::default());
-            let ended = self.ctx.EndDraw(None, None);
-            self.ctx.SetTarget(None);
-            drawn?;
-            ended?;
-            list.Close()?;
-            Ok(list)
-        }
-    }
-
     // ---------- slide ----------
 
     fn draw_slide(&mut self, doc: &Document, index: usize, view: View, opts: &Opts) -> Result<()> {
         let base = mat(view.scale, 0.0, 0.0, view.scale, view.x, view.y);
-        unsafe { self.ctx.SetTextAntialiasMode(D2D1_TEXT_ANTIALIAS_MODE_GRAYSCALE) };
         let Some(slide) = doc.slides.get(index) else { return Ok(()) };
         self.world = base;
-        self.local(&IDENTITY);
+        self.local(&Mat::ID);
         let bg = slide.background.clone().unwrap_or(Fill::Solid(Color::theme(BG)));
         let page = geom::path(&Geom::Rect, None, doc.width, doc.height);
-        let page = self.geometry(&page, false)?;
+        let page = self.g.path(&page, false)?;
         self.fill(doc, &page, &Fill::Solid(Color::theme(BG)), doc.width, doc.height)?;
         self.fill(doc, &page, &bg, doc.width, doc.height)?;
         for e in &slide.elements {
@@ -322,7 +284,7 @@ impl Renderer {
             }
         }
         self.world = base;
-        self.local(&IDENTITY);
+        self.local(&Mat::ID);
         self.draw_footer(doc, index, slide)
     }
 
@@ -333,11 +295,11 @@ impl Renderer {
         Ok(())
     }
 
-    fn local(&self, m: &Matrix3x2) {
-        unsafe { self.ctx.SetTransform(&mul(m, &self.world)) };
+    fn local(&mut self, m: &Mat) {
+        self.g.transform(&mul(m, &self.world));
     }
 
-    fn draw_element(&mut self, doc: &Document, index: usize, e: &Element, base: &Matrix3x2, m: ElMod, opts: &Opts) -> Result<()> {
+    fn draw_element(&mut self, doc: &Document, index: usize, e: &Element, base: &Mat, m: ElMod, opts: &Opts) -> Result<()> {
         let (hw, hh) = (e.w / 2.0, e.h / 2.0);
         let (s, c) = (e.rot + m.rot).to_radians().sin_cos();
         let k = m.scale.max(0.001);
@@ -354,56 +316,18 @@ impl Renderer {
             return self.draw_content(doc, index, e, opts);
         }
         // Shadows, transparency and clipping apply to the element as a whole, so record it first.
-        unsafe {
-            let old = self.ctx.GetTarget()?;
-            let list = self.ctx.CreateCommandList()?;
-            self.ctx.SetTarget(&list);
-            self.world = IDENTITY;
-            let drawn = self.draw_content(doc, index, e, opts);
-            self.ctx.SetTarget(&old);
-            list.Close()?;
-            drawn?;
-            self.world = world;
-            self.local(&IDENTITY);
-            let layered = alpha < 1.0 || m.clip.is_some();
-            if layered {
-                let huge = D2D_RECT_F { left: -1e6, top: -1e6, right: 1e6, bottom: 1e6 };
-                let b = m.clip.map_or(huge, |c| D2D_RECT_F { left: c[0] * e.w, top: c[1] * e.h, right: c[2] * e.w, bottom: c[3] * e.h });
-                self.push_layer(b, None, alpha);
-            }
-            if let Some(sh) = &e.shadow {
-                let fx = self.ctx.CreateEffect(&CLSID_D2D1Shadow)?;
-                fx.SetInput(0, &list, true);
-                let dev = (sh.blur * 0.5).max(0.0);
-                let bytes = |v: &[f32]| v.iter().flat_map(|f| f.to_ne_bytes()).collect::<Vec<u8>>();
-                fx.SetValue(D2D1_SHADOW_PROP_BLUR_STANDARD_DEVIATION.0 as u32, D2D1_PROPERTY_TYPE_UNKNOWN, &bytes(&[dev]))?;
-                fx.SetValue(D2D1_SHADOW_PROP_COLOR.0 as u32, D2D1_PROPERTY_TYPE_UNKNOWN, &bytes(&sh.color.resolve(&doc.theme)))?;
-                let (dx, dy) = rotate(rotate((sh.dist, 0.0), sh.angle), -(e.rot + m.rot));
-                let out = fx.GetOutput()?;
-                self.ctx.DrawImage(&out, Some(&v2(dx, dy)), None, D2D1_INTERPOLATION_MODE_LINEAR, D2D1_COMPOSITE_MODE_SOURCE_OVER);
-            }
-            self.ctx.DrawImage(&list, None, None, D2D1_INTERPOLATION_MODE_LINEAR, D2D1_COMPOSITE_MODE_SOURCE_OVER);
-            if layered {
-                self.ctx.PopLayer();
-            }
-        }
-        Ok(())
-    }
-
-    fn push_layer(&self, bounds: D2D_RECT_F, mask: Option<ID2D1Geometry>, alpha: f32) {
-        let mut p = D2D1_LAYER_PARAMETERS1 {
-            contentBounds: bounds,
-            geometricMask: ManuallyDrop::new(mask),
-            maskAntialiasMode: D2D1_ANTIALIAS_MODE_PER_PRIMITIVE,
-            maskTransform: IDENTITY,
-            opacity: alpha,
-            opacityBrush: ManuallyDrop::new(None),
-            layerOptions: D2D1_LAYER_OPTIONS1_NONE,
-        };
-        unsafe {
-            self.ctx.PushLayer(&p, None);
-            ManuallyDrop::drop(&mut p.geometricMask);
-        }
+        self.g.begin_group()?;
+        self.world = Mat::ID;
+        let drawn = self.draw_content(doc, index, e, opts);
+        self.world = world;
+        let clip = m.clip.map(|c| [c[0] * e.w, c[1] * e.h, c[2] * e.w, c[3] * e.h]);
+        let shade = e.shadow.as_ref().map(|s| Shade {
+            sigma: (s.blur * 0.5).max(0.0),
+            color: s.color.resolve(&doc.theme),
+            offset: rotate(rotate((s.dist, 0.0), s.angle), -(e.rot + m.rot)),
+        });
+        self.g.end_group(&world, alpha, clip, shade)?;
+        drawn
     }
 
     fn draw_content(&mut self, doc: &Document, index: usize, e: &Element, opts: &Opts) -> Result<()> {
@@ -415,10 +339,10 @@ impl Renderer {
             Kind::Shape(s) => {
                 let path = geom::path(&s.geom, s.adj, e.w, e.h);
                 let hollow = matches!(s.geom, Geom::Cylinder | Geom::Arc | Geom::Line);
-                let g = self.geometry(&path, hollow)?;
+                let g = self.g.path(&path, hollow)?;
                 self.fill(doc, &g, &s.fill, e.w, e.h)?;
                 self.outline(doc, &g, &path, &s.stroke)?;
-                self.local(&IDENTITY);
+                self.local(&Mat::ID);
                 if s.geom == Geom::Line {
                     return Ok(());
                 }
@@ -440,17 +364,17 @@ impl Renderer {
             }
             Kind::Picture(p) => {
                 let path = geom::path(&p.geom, p.adj, e.w, e.h);
-                let g = self.geometry(&path, false)?;
+                let g = self.g.path(&path, false)?;
                 self.picture(doc, &g, &p.media, p.crop, e.w, e.h)?;
                 self.outline(doc, &g, &path, &p.stroke)?;
-                self.local(&IDENTITY);
+                self.local(&Mat::ID);
             }
             Kind::Table(t) => {
-                self.local(&IDENTITY);
+                self.local(&Mat::ID);
                 self.draw_table(doc, index, e, t, opts)?;
             }
             Kind::Chart(c) => {
-                self.local(&IDENTITY);
+                self.local(&Mat::ID);
                 self.draw_chart(doc, c, e.w, e.h)?;
             }
         }
@@ -459,113 +383,31 @@ impl Renderer {
 
     // ---------- primitives ----------
 
-    fn geometry(&self, path: &[PathCmd], hollow_open: bool) -> Result<ID2D1Geometry> {
-        unsafe {
-            let g = self.factory.CreatePathGeometry()?;
-            let sink = g.Open()?;
-            sink.SetFillMode(D2D1_FILL_MODE_ALTERNATE);
-            let mut open = false;
-            for (i, c) in path.iter().enumerate() {
-                match *c {
-                    PathCmd::M(x, y) => {
-                        if open {
-                            sink.EndFigure(D2D1_FIGURE_END_OPEN);
-                        }
-                        let rest = &path[i + 1..];
-                        let n = rest.iter().position(|c| matches!(c, PathCmd::M(..))).unwrap_or(rest.len());
-                        let closed = rest[..n].contains(&PathCmd::Z);
-                        let hollow = hollow_open && !closed;
-                        sink.BeginFigure(v2(x, y), if hollow { D2D1_FIGURE_BEGIN_HOLLOW } else { D2D1_FIGURE_BEGIN_FILLED });
-                        open = true;
-                    }
-                    PathCmd::L(x, y) if open => sink.AddLine(v2(x, y)),
-                    PathCmd::C(a, b, c, d, x, y) if open => {
-                        sink.AddBezier(&D2D1_BEZIER_SEGMENT { point1: v2(a, b), point2: v2(c, d), point3: v2(x, y) })
-                    }
-                    PathCmd::Z if open => {
-                        sink.EndFigure(D2D1_FIGURE_END_CLOSED);
-                        open = false;
-                    }
-                    _ => {}
-                }
-            }
-            if open {
-                sink.EndFigure(D2D1_FIGURE_END_OPEN);
-            }
-            sink.Close()?;
-            g.cast()
-        }
-    }
-
-    fn solid(&self, doc: &Document, c: Color) -> Result<ID2D1Brush> {
-        unsafe { self.ctx.CreateSolidColorBrush(&colorf(c.resolve(&doc.theme)), None)?.cast() }
-    }
-
-    fn fill(&mut self, doc: &Document, g: &ID2D1Geometry, f: &Fill, w: f32, h: f32) -> Result<()> {
-        let brush: ID2D1Brush = match f {
+    fn fill(&mut self, doc: &Document, g: &Path, f: &Fill, w: f32, h: f32) -> Result<()> {
+        let ends = |stops: &[(f32, Color)]| stops.iter().map(|(p, c)| (*p, c.resolve(&doc.theme))).collect();
+        let paint = match f {
             Fill::None => return Ok(()),
-            Fill::Solid(c) => self.solid(doc, *c)?,
+            Fill::Solid(c) => Paint::Solid(c.resolve(&doc.theme)),
             Fill::Picture(m) => {
                 let crop = self.cover_crop(doc, m, w, h);
                 return self.picture(doc, g, m, crop, w, h);
             }
-            Fill::Gradient { stops, angle, radial } => unsafe {
-                let s: Vec<_> = stops
-                    .iter()
-                    .map(|(p, c)| D2D1_GRADIENT_STOP { position: *p, color: colorf(c.resolve(&doc.theme)) })
-                    .collect();
-                let s = self.ctx.cast::<ID2D1RenderTarget>()?.CreateGradientStopCollection(&s, D2D1_GAMMA_2_2, D2D1_EXTEND_MODE_CLAMP)?;
-                if *radial {
-                    let p = D2D1_RADIAL_GRADIENT_BRUSH_PROPERTIES {
-                        center: v2(w / 2.0, h / 2.0),
-                        gradientOriginOffset: v2(0.0, 0.0),
-                        radiusX: w * 0.7072,
-                        radiusY: h * 0.7072,
-                    };
-                    self.ctx.CreateRadialGradientBrush(&p, None, &s)?.cast()?
-                } else {
-                    let (sn, cs) = angle.to_radians().sin_cos();
-                    let half = (cs.abs() * w + sn.abs() * h) / 2.0;
-                    let p = D2D1_LINEAR_GRADIENT_BRUSH_PROPERTIES {
-                        startPoint: v2(w / 2.0 - cs * half, h / 2.0 - sn * half),
-                        endPoint: v2(w / 2.0 + cs * half, h / 2.0 + sn * half),
-                    };
-                    self.ctx.CreateLinearGradientBrush(&p, None, &s)?.cast()?
-                }
-            },
+            Fill::Gradient { stops, radial: true, .. } => Paint::Radial { center: (w / 2.0, h / 2.0), radii: (w * 0.7072, h * 0.7072), stops: ends(stops) },
+            Fill::Gradient { stops, angle, .. } => {
+                let (sn, cs) = angle.to_radians().sin_cos();
+                let half = (cs.abs() * w + sn.abs() * h) / 2.0;
+                Paint::Linear { from: (w / 2.0 - cs * half, h / 2.0 - sn * half), to: (w / 2.0 + cs * half, h / 2.0 + sn * half), stops: ends(stops) }
+            }
         };
-        unsafe { self.ctx.FillGeometry(g, &brush, None) };
-        Ok(())
+        self.g.fill(g, &paint)
     }
 
-    fn stroke_style(&self, dash: Dash) -> Result<ID2D1StrokeStyle> {
-        let pattern: Option<&[f32]> = match dash {
-            Dash::Solid => None,
-            Dash::Dash => Some(&[4.0, 3.0]),
-            Dash::Dot => Some(&[1.0, 2.0]),
-            Dash::DashDot => Some(&[4.0, 3.0, 1.0, 3.0]),
-            Dash::LongDash => Some(&[8.0, 3.0]),
-        };
-        let p = D2D1_STROKE_STYLE_PROPERTIES {
-            startCap: D2D1_CAP_STYLE_FLAT,
-            endCap: D2D1_CAP_STYLE_FLAT,
-            dashCap: D2D1_CAP_STYLE_FLAT,
-            lineJoin: D2D1_LINE_JOIN_ROUND,
-            miterLimit: 10.0,
-            dashStyle: if pattern.is_some() { D2D1_DASH_STYLE_CUSTOM } else { D2D1_DASH_STYLE_SOLID },
-            dashOffset: 0.0,
-        };
-        unsafe { self.factory.cast::<ID2D1Factory>()?.CreateStrokeStyle(&p, pattern) }
-    }
-
-    fn outline(&self, doc: &Document, g: &ID2D1Geometry, path: &[PathCmd], s: &Stroke) -> Result<()> {
+    fn outline(&mut self, doc: &Document, g: &Path, path: &[PathCmd], s: &Stroke) -> Result<()> {
         let Some(color) = s.color.filter(|_| s.width > 0.0) else { return Ok(()) };
-        let brush = self.solid(doc, color)?;
-        let style = self.stroke_style(s.dash)?;
+        let color = color.resolve(&doc.theme);
         let ends = (s.start != Head::None || s.end != Head::None).then(|| path_ends(path)).flatten();
         let Some([(p0, t0), (p1, t1)]) = ends else {
-            unsafe { self.ctx.DrawGeometry(g, &brush, s.width, &style) };
-            return Ok(());
+            return self.g.stroke(g, color, s.width, s.dash);
         };
         // Pull the line back so that its square end does not poke through the arrow tip.
         let size = s.width.max(1.5) * 3.0;
@@ -582,14 +424,13 @@ impl Renderer {
                 PathCmd::M(x, y) | PathCmd::L(x, y) | PathCmd::C(_, _, _, _, x, y) => (*x, *y) = q,
                 PathCmd::Z => {}
             }
-            self.head(&brush, head, p, t, size, s.width)?;
+            self.head(color, head, p, t, size, s.width)?;
         }
-        let g = self.geometry(&path, true)?;
-        unsafe { self.ctx.DrawGeometry(&g, &brush, s.width, &style) };
-        Ok(())
+        let g = self.g.path(&path, true)?;
+        self.g.stroke(&g, color, s.width, s.dash)
     }
 
-    fn head(&self, brush: &ID2D1Brush, head: Head, p: (f32, f32), t: (f32, f32), size: f32, width: f32) -> Result<()> {
+    fn head(&mut self, color: [f32; 4], head: Head, p: (f32, f32), t: (f32, f32), size: f32, width: f32) -> Result<()> {
         // `t` points out of the line, `n` is perpendicular to it.
         let n = (-t.1, t.0);
         let at = |a: f32, b: f32| (p.0 - t.0 * a + n.0 * b, p.1 - t.1 * a + n.1 * b);
@@ -613,122 +454,51 @@ impl Renderer {
                 v
             }
         };
-        let g = self.geometry(&path, true)?;
-        unsafe {
-            if head == Head::Open {
-                self.ctx.DrawGeometry(&g, brush, width, None);
-            } else {
-                self.ctx.FillGeometry(&g, brush, None);
-            }
-        }
-        Ok(())
+        let g = self.g.path(&path, true)?;
+        if head == Head::Open { self.g.stroke(&g, color, width, Dash::Solid) } else { self.g.fill(&g, &Paint::Solid(color)) }
     }
 
     // ---------- pictures ----------
 
-    fn image(&mut self, doc: &Document, key: &str) -> Option<ID2D1Bitmap1> {
+    fn image(&mut self, doc: &Document, key: &str) -> Option<Image> {
         if let Some(b) = self.images.get(key) {
             return b.clone();
         }
-        let bmp = doc.media.get(key).and_then(|bytes| decode(bytes)).and_then(|img| {
-            let (w, h) = img.dimensions();
-            let mut px = img.into_raw();
-            for p in px.chunks_exact_mut(4) {
-                let a = p[3] as u32;
-                let f = |v: u8| ((v as u32 * a + 127) / 255) as u8;
-                (p[0], p[1], p[2]) = (f(p[2]), f(p[1]), f(p[0]));
-            }
-            self.bitmap(w, h, D2D1_BITMAP_OPTIONS_NONE, Some((&px, w * 4))).ok()
-        });
-        self.images.insert(key.into(), bmp.clone());
-        bmp
+        let img = doc.media.get(key).and_then(|bytes| decode(bytes)).and_then(|i| self.g.image(i));
+        self.images.insert(key.into(), img.clone());
+        img
     }
     /// Crop that fills a box without distorting the picture.
     fn cover_crop(&mut self, doc: &Document, key: &str, w: f32, h: f32) -> [f32; 4] {
         let Some(b) = self.image(doc, key) else { return [0.0; 4] };
-        let s = unsafe { b.GetSize() };
-        cover(s.width, s.height, w, h)
+        let (iw, ih) = b.size();
+        cover(iw, ih, w, h)
     }
 
-    fn picture(&mut self, doc: &Document, g: &ID2D1Geometry, key: &str, crop: [f32; 4], w: f32, h: f32) -> Result<()> {
+    fn picture(&mut self, doc: &Document, g: &Path, key: &str, crop: [f32; 4], w: f32, h: f32) -> Result<()> {
         let Some(bmp) = self.image(doc, key) else {
-            let gray = self.solid(doc, Color::rgb(128, 128, 128).alpha(0.25))?;
-            unsafe { self.ctx.FillGeometry(g, &gray, None) };
+            self.g.fill(g, &Paint::Solid([0.5, 0.5, 0.5, 0.25]))?;
             return self.label(doc, "Picture can't be shown", [0.0, 0.0, w, h], 12.0, Color::theme(TX), Align::Center, false);
         };
-        unsafe {
-            let s = bmp.GetSize();
-            let src = D2D_RECT_F {
-                left: crop[0] * s.width,
-                top: crop[1] * s.height,
-                right: (1.0 - crop[2]) * s.width,
-                bottom: (1.0 - crop[3]) * s.height,
-            };
-            self.push_layer(rectf(0.0, 0.0, w, h), Some(g.clone()), 1.0);
-            self.ctx.DrawBitmap(&bmp, Some(&rectf(0.0, 0.0, w, h)), 1.0, D2D1_INTERPOLATION_MODE_HIGH_QUALITY_CUBIC, Some(&src), None);
-            self.ctx.PopLayer();
-        }
-        Ok(())
+        let (iw, ih) = bmp.size();
+        self.g.picture(g, &bmp, [crop[0] * iw, crop[1] * ih, (1.0 - crop[2]) * iw, (1.0 - crop[3]) * ih], w, h)
     }
 
     // ---------- text ----------
 
-    fn para_layout(&self, doc: &Document, text: &str, runs: &[(u32, &TextStyle)], width: f32, k: f32) -> Result<IDWriteTextLayout> {
-        let first = runs[0].1;
-        let size = |s: &TextStyle| (s.size * k * if s.script != 0 { 0.65 } else { 1.0 }).max(0.5);
-        let units: Vec<u16> = text.encode_utf16().collect();
-        let (family, weight) = self.family(first.font.resolve(&doc.theme));
-        unsafe {
-            let fmt = self.dw.CreateTextFormat(
-                &HSTRING::from(family),
-                None,
-                DWRITE_FONT_WEIGHT(weight),
-                DWRITE_FONT_STYLE_NORMAL,
-                DWRITE_FONT_STRETCH_NORMAL,
-                size(first),
-                w!("en-us"),
-            )?;
-            fmt.SetIncrementalTabStop(72.0 * k)?;
-            let l = self.dw.CreateTextLayout(&units, &fmt, width.max(1.0), 1e6)?;
-            let mut at = 0;
-            for (i, (len, s)) in runs.iter().enumerate() {
-                // The last run also styles the end of the paragraph, which matters when it is empty.
-                let r = range(at, if i + 1 == runs.len() { u32::MAX - at } else { *len });
-                let (family, weight) = self.family(s.font.resolve(&doc.theme));
-                l.SetFontFamilyName(&HSTRING::from(family), r)?;
-                l.SetFontSize(size(s), r)?;
-                l.SetFontWeight(DWRITE_FONT_WEIGHT(if s.bold { weight.max(700) } else { weight }), r)?;
-                if s.italic {
-                    l.SetFontStyle(DWRITE_FONT_STYLE_ITALIC, r)?;
-                }
-                if s.underline {
-                    l.SetUnderline(true, r)?;
-                }
-                if s.strike {
-                    l.SetStrikethrough(true, r)?;
-                }
-                at += len;
-            }
-            Ok(l)
+    fn span<'a>(&self, doc: &'a Document, s: &'a TextStyle, len: u32, k: f32) -> Span<'a> {
+        let (family, weight) = self.family(s.font.resolve(&doc.theme));
+        Span {
+            len,
+            family,
+            weight: if s.bold { weight.max(700) } else { weight },
+            full: s.size * k,
+            script: s.script,
+            italic: s.italic,
+            underline: s.underline,
+            strike: s.strike,
+            color: s.color.resolve(&doc.theme),
         }
-    }
-
-    /// Line height of a font relative to its size, before any adjustment.
-    fn natural_height(&self, name: &str) -> f32 {
-        if let Some(h) = self.heights.borrow().get(name) {
-            return *h;
-        }
-        let (family, _) = self.family(name);
-        let mut m = DWRITE_TEXT_METRICS::default();
-        unsafe {
-            let make = || self.dw.CreateTextFormat(&HSTRING::from(family), None, DWRITE_FONT_WEIGHT_NORMAL, DWRITE_FONT_STYLE_NORMAL, DWRITE_FONT_STRETCH_NORMAL, 100.0, w!("en-us"));
-            if let Ok(l) = make().and_then(|f| self.dw.CreateTextLayout(&[65], &f, 1e4, 1e4)) {
-                l.GetMetrics(&mut m).ok();
-            }
-        }
-        let h = if m.height > 10.0 { m.height / 100.0 } else { LINE_HEIGHT };
-        self.heights.borrow_mut().insert(name.into(), h);
-        h
     }
 
     pub fn lay_shape(&self, doc: &Document, text: &TextBody, s: &Shape, w: f32, h: f32) -> Result<LaidText> {
@@ -766,24 +536,14 @@ impl Renderer {
         let mut out = vec![];
         for (i, p) in t.paras.iter().enumerate() {
             let text = p.text();
-            let runs: Vec<_> = p.runs.iter().map(|r| (r.text.encode_utf16().count() as u32, &r.style)).collect();
-            let size = runs[0].1.size * k;
+            let first = &p.runs[0].style;
+            let runs: Vec<_> = p.runs.iter().map(|r| self.span(doc, &r.style, units(&r.text), k)).collect();
+            let size = first.size * k;
             let (margin, hang) = indent(p, size);
-            let spacing = p.line * LINE_HEIGHT / self.natural_height(runs[0].1.font.resolve(&doc.theme));
             let x = r[0] + t.inset[0] + margin;
             let width = r[2] - t.inset[2] - x;
-            let l = self.para_layout(doc, &text, &runs, width, k)?;
-            unsafe {
-                l.SetTextAlignment(match p.align {
-                    Align::Left => DWRITE_TEXT_ALIGNMENT_LEADING,
-                    Align::Center => DWRITE_TEXT_ALIGNMENT_CENTER,
-                    Align::Right => DWRITE_TEXT_ALIGNMENT_TRAILING,
-                    Align::Justify => DWRITE_TEXT_ALIGNMENT_JUSTIFIED,
-                })?;
-                l.SetLineSpacing(DWRITE_LINE_SPACING_METHOD_PROPORTIONAL, spacing, spacing)?;
-            }
-            let mut m = DWRITE_TEXT_METRICS::default();
-            unsafe { l.GetMetrics(&mut m)? };
+            let block = Block { width, align: p.align, line: p.line, tab: 72.0 * k, wrap: true };
+            let l = self.g.layout(&text, &runs, &block)?;
             let mark = match &p.list {
                 List::None => None,
                 List::Bullet(b) => Some(b.clone()),
@@ -791,19 +551,15 @@ impl Renderer {
             };
             let marker = match mark.filter(|_| !text.is_empty()) {
                 Some(b) => {
-                    let mut s = runs[0].1.clone();
+                    let mut s = first.clone();
                     (s.underline, s.strike, s.script) = (false, false, 0);
-                    let ml = self.para_layout(doc, &b, &[(b.encode_utf16().count() as u32, &s)], 400.0, k)?;
-                    unsafe {
-                        ml.SetWordWrapping(DWRITE_WORD_WRAPPING_NO_WRAP)?;
-                        ml.SetLineSpacing(DWRITE_LINE_SPACING_METHOD_PROPORTIONAL, spacing, spacing)?;
-                    }
-                    Some(ml)
+                    let span = self.span(doc, &s, units(&b), k);
+                    Some(self.g.layout(&b, &[span], &Block { width: 400.0, align: Align::Left, wrap: false, ..block })?)
                 }
                 None => None,
             };
             // Centred and right-aligned text takes its bullet along.
-            let marker_x = x - hang + if matches!(p.align, Align::Center | Align::Right) { m.left } else { 0.0 };
+            let marker_x = x - hang + if matches!(p.align, Align::Center | Align::Right) { l.left() } else { 0.0 };
             if i > 0 {
                 y += p.before * k;
             }
@@ -813,75 +569,47 @@ impl Renderer {
                 o += c.len_utf16() as u32;
                 offs.push(o);
             }
-            out.push(LaidPara { layout: l, marker, x, y, h: m.height, marker_x, offs });
-            y += m.height + if i + 1 < t.paras.len() { p.after * k } else { 0.0 };
+            let h = l.height();
+            out.push(LaidPara { layout: l, marker, x, y, h, marker_x, offs });
+            y += h + if i + 1 < t.paras.len() { p.after * k } else { 0.0 };
         }
         Ok((out, y))
     }
 
-    fn draw_text(&self, doc: &Document, t: &TextBody, laid: &LaidText) -> Result<()> {
-        let clear: ID2D1Brush = self.solid(doc, Color::rgb(0, 0, 0).alpha(0.0))?;
+    fn draw_text(&mut self, doc: &Document, t: &TextBody, laid: &LaidText) -> Result<()> {
         for (p, l) in t.paras.iter().zip(&laid.paras) {
-            let first = self.solid(doc, p.runs[0].style.color)?;
             if let Some(m) = &l.marker {
-                unsafe { self.ctx.DrawTextLayout(v2(l.marker_x, l.y), m, &first, D2D1_DRAW_TEXT_OPTIONS_ENABLE_COLOR_FONT) };
+                self.g.text(m, l.marker_x, l.y)?;
             }
             let mut at = 0;
-            let mut spans = vec![];
             for r in &p.runs {
-                let n = r.text.encode_utf16().count() as u32;
+                let n = units(&r.text);
                 if let Some(c) = r.style.highlight {
-                    let b = self.solid(doc, c)?;
-                    for m in hit_range(&l.layout, at, n) {
-                        unsafe { self.ctx.FillRectangle(&rectf(l.x + m.left, l.y + m.top, m.width, m.height), &b) };
+                    for b in l.layout.rects(at, n) {
+                        self.g.fill_rect([l.x + b[0], l.y + b[1], b[2], b[3]], c.resolve(&doc.theme))?;
                     }
                 }
-                spans.push((range(at, n), self.solid(doc, r.style.color)?, &r.style));
                 at += n;
             }
-            // DirectWrite cannot shift a run's baseline, so raised and lowered runs are drawn in
-            // passes of their own, with everything else made invisible.
-            for script in [0i8, 1, -1] {
-                if !p.runs.iter().any(|r| r.style.script == script && !r.text.is_empty()) {
-                    continue;
-                }
-                let mut size = 0.0f32;
-                for (r, b, s) in &spans {
-                    let on = s.script == script;
-                    unsafe { l.layout.SetDrawingEffect(if on { b } else { &clear }, *r)? };
-                    if on {
-                        size = size.max(s.size * laid.scale);
-                    }
-                }
-                let dy = match script {
-                    1 => -size * 0.33,
-                    -1 => size * 0.12,
-                    _ => 0.0,
-                };
-                unsafe { self.ctx.DrawTextLayout(v2(l.x, l.y + dy), &l.layout, &first, D2D1_DRAW_TEXT_OPTIONS_ENABLE_COLOR_FONT) };
-            }
+            self.g.text(&l.layout, l.x, l.y)?;
         }
         Ok(())
     }
 
     /// One line of plain text, centred vertically in a box (x, y, w, h).
     #[allow(clippy::too_many_arguments)]
-    fn label(&self, doc: &Document, text: &str, r: [f32; 4], size: f32, color: Color, align: Align, bold: bool) -> Result<()> {
+    fn label(&mut self, doc: &Document, text: &str, r: [f32; 4], size: f32, color: Color, align: Align, bold: bool) -> Result<()> {
         let mut t = TextBody::new(text, TextStyle { size, color, bold, ..Default::default() }, align, Anchor::Middle);
         t.inset = [0.0; 4];
         t.paras.truncate(1);
         let l = self.lay_text(doc, &t, [r[0], r[1], r[0] + r[2], r[1] + r[3]])?;
         self.draw_text(doc, &t, &l)
     }
-    /// Width and height of one line of plain text in the body font.
-    fn measure(&self, doc: &Document, text: &str, size: f32) -> (f32, f32) {
+    /// Width of one line of plain text in the body font.
+    fn measure(&self, doc: &Document, text: &str, size: f32) -> f32 {
         let s = TextStyle { size, ..Default::default() };
-        let n = text.encode_utf16().count() as u32;
-        let mut m = DWRITE_TEXT_METRICS::default();
-        if let Ok(l) = self.para_layout(doc, text, &[(n, &s)], 1e5, 1.0) {
-            unsafe { l.GetMetrics(&mut m).ok() };
-        }
-        (m.width, m.height)
+        let block = Block { width: 1e5, align: Align::Left, line: 1.0, tab: 72.0, wrap: false };
+        self.g.layout(text, &[self.span(doc, &s, units(text), 1.0)], &block).map_or(0.0, |l| l.width())
     }
 
     // ---------- tables ----------
@@ -926,11 +654,10 @@ impl Renderer {
         for ((r, c), b) in &cells {
             let fill = t.cell_fill(*r, *c);
             self.local(&mat(1.0, 0.0, 0.0, 1.0, b[0], b[1]));
-            let g = self.geometry(&geom::path(&Geom::Rect, None, b[2], b[3]), false)?;
+            let g = self.g.path(&geom::path(&Geom::Rect, None, b[2], b[3]), false)?;
             self.fill(doc, &g, &fill, b[2], b[3])?;
             if let Some(color) = t.border.color.filter(|_| t.border.width > 0.0) {
-                let (brush, style) = (self.solid(doc, color)?, self.stroke_style(t.border.dash)?);
-                unsafe { self.ctx.DrawGeometry(&g, &brush, t.border.width, &style) };
+                self.g.stroke(&g, color.resolve(&doc.theme), t.border.width, t.border.dash)?;
             }
         }
         for ((r, c), b) in &cells {
@@ -942,27 +669,22 @@ impl Renderer {
                 self.draw_text(doc, &text, &l)?;
             }
         }
-        self.local(&IDENTITY);
+        self.local(&Mat::ID);
         Ok(())
     }
 
     // ---------- charts ----------
 
     fn draw_path(&mut self, doc: &Document, path: &[PathCmd], color: Color, width: Option<f32>) -> Result<()> {
-        let g = self.geometry(path, width.is_some())?;
-        let b = self.solid(doc, color)?;
-        unsafe {
-            match width {
-                Some(w) => self.ctx.DrawGeometry(&g, &b, w, &self.stroke_style(Dash::Solid)?),
-                None => self.ctx.FillGeometry(&g, &b, None),
-            }
+        let g = self.g.path(path, width.is_some())?;
+        let color = color.resolve(&doc.theme);
+        match width {
+            Some(w) => self.g.stroke(&g, color, w, Dash::Solid),
+            None => self.g.fill(&g, &Paint::Solid(color)),
         }
-        Ok(())
     }
     fn draw_box(&mut self, doc: &Document, r: [f32; 4], color: Color) -> Result<()> {
-        let b = self.solid(doc, color)?;
-        unsafe { self.ctx.FillRectangle(&rectf(r[0], r[1], r[2], r[3]), &b) };
-        Ok(())
+        self.g.fill_rect(r, color.resolve(&doc.theme))
     }
 
     fn draw_chart(&mut self, doc: &Document, c: &Chart, w: f32, h: f32) -> Result<()> {
@@ -981,7 +703,7 @@ impl Renderer {
             // Wrap the entries into centred rows below the chart.
             let mut rows: Vec<(f32, Vec<(String, Color, f32)>)> = vec![(0.0, vec![])];
             for (n, col) in items {
-                let iw = self.measure(doc, &n, fs).0 + fs * 2.2;
+                let iw = self.measure(doc, &n, fs) + fs * 2.2;
                 if rows.last().unwrap().0 + iw > w && !rows.last().unwrap().1.is_empty() {
                     rows.push((0.0, vec![]));
                 }
@@ -1065,7 +787,7 @@ impl Renderer {
         let (lo, hi, step) = nice(lo, hi);
         let n = ((hi - lo) / step).round() as usize;
         let ticks: Vec<f64> = (0..=n).map(|i| lo + step * i as f64).collect();
-        let widest = |r: &Self, it: Vec<String>| it.iter().map(|s| r.measure(doc, s, fs).0).fold(0.0f32, f32::max);
+        let widest = |r: &Self, it: Vec<String>| it.iter().map(|s| r.measure(doc, s, fs)).fold(0.0f32, f32::max);
         let left = if horiz { widest(self, c.cats.clone()).min(w * 0.3) } else { widest(self, ticks.iter().map(|t| num(*t, step)).collect()) } + fs * 0.6;
         let (x0, x1) = (left, w - fs * 0.8);
         let (y0, y1) = (top + fs * 0.6, bottom - lh);
@@ -1178,15 +900,17 @@ impl Renderer {
         if inside && (!s.text.is_empty() || e.placeholder.is_some()) && s.geom != Geom::Line {
             return true;
         }
-        let q = v2(if e.flip_h { e.w - x } else { x }, if e.flip_v { e.h - y } else { y });
+        let q = (if e.flip_h { e.w - x } else { x }, if e.flip_v { e.h - y } else { y });
         let hollow = matches!(s.geom, Geom::Arc | Geom::Line);
-        let Ok(g) = self.geometry(&geom::path(&s.geom, s.adj, e.w, e.h), hollow) else { return inside };
+        let Ok(g) = self.g.path(&geom::path(&s.geom, s.adj, e.w, e.h), hollow) else { return inside };
         let width = s.stroke.width.max(1.0) + tol * 2.0;
-        unsafe {
-            (s.fill != Fill::None && g.FillContainsPoint(q, None, 0.25).is_ok_and(|b| b.as_bool()))
-                || g.StrokeContainsPoint(q, width, None, None, 0.25).is_ok_and(|b| b.as_bool())
-        }
+        (s.fill != Fill::None && self.g.inside(&g, q)) || self.g.on_line(&g, q, width)
     }
+}
+
+/// Length in UTF-16 units, which is what the text engines count in.
+fn units(s: &str) -> u32 {
+    s.encode_utf16().count() as u32
 }
 
 /// End points of an open path with the outward direction at each.
@@ -1310,36 +1034,18 @@ fn num(v: f64, step: f64) -> String {
 }
 
 /// Installed families, and the names to offer: families plus their light, semibold... weights.
-fn font_names(dw: &IDWriteFactory) -> (HashSet<String>, Vec<String>) {
+fn font_names(faces: FaceList) -> (HashSet<String>, Vec<String>) {
     let (mut families, mut names) = (HashSet::new(), vec![]);
-    unsafe {
-        let mut col: Option<IDWriteFontCollection> = None;
-        if dw.GetSystemFontCollection(&mut col, false).is_err() {
-            return (families, names);
+    for (name, has) in faces {
+        if has.contains(&400) {
+            let extra = WEIGHTS.iter().filter(|w| w.0 != " SemiBold" && has.contains(&w.1));
+            names.extend(extra.map(|w| format!("{name}{}", w.0)));
         }
-        let Some(col) = col else { return (families, names) };
-        for i in 0..col.GetFontFamilyCount() {
-            let Ok(family) = col.GetFontFamily(i) else { continue };
-            let Ok(s) = family.GetFamilyNames() else { continue };
-            let (mut idx, mut found) = (0, BOOL(0));
-            let _ = s.FindLocaleName(w!("en-us"), &mut idx, &mut found);
-            let idx = if found.as_bool() { idx } else { 0 };
-            let Ok(n) = s.GetStringLength(idx) else { continue };
-            let mut buf = vec![0u16; n as usize + 1];
-            if s.GetString(idx, &mut buf).is_err() {
-                continue;
-            }
-            let name = String::from_utf16_lossy(&buf[..n as usize]);
-            let has: HashSet<i32> = (0..family.GetFontCount()).filter_map(|i| Some(family.GetFont(i).ok()?.GetWeight().0)).collect();
-            if has.contains(&400) {
-                let extra = WEIGHTS.iter().filter(|w| w.0 != " SemiBold" && has.contains(&w.1));
-                names.extend(extra.map(|w| format!("{name}{}", w.0)));
-            }
-            families.insert(name.clone());
-            names.push(name);
-        }
+        families.insert(name.clone());
+        names.push(name);
     }
     names.sort_by_key(|n| n.to_lowercase());
+    names.dedup();
     (families, names)
 }
 
@@ -1375,5 +1081,44 @@ mod tests {
         let below = l.vertical(Pos::new(0, 1), l.caret(Pos::new(0, 1)).0, true).unwrap();
         assert!(below.para == 0 && below.ch > 5);
         assert!(l.vertical(Pos::new(0, 0), 0.0, false).is_none());
+    }
+
+    /// Both engines must agree on what a caret, a click and a tab do.
+    #[test]
+    fn carets_clicks_and_tabs() {
+        let r = Renderer::new().unwrap();
+        let doc = Document::default();
+        let st = TextStyle::default();
+        let block = |align| Block { width: 400.0, align, line: 1.0, tab: 72.0, wrap: true };
+        let lay = |t: &str, align| r.g.layout(t, &[r.span(&doc, &st, units(t), 1.0)], &block(align)).unwrap();
+
+        let empty = lay("", Align::Center);
+        assert!((empty.caret(0).0 - 200.0).abs() < 1.0 && empty.caret(0).2 > 5.0, "{:?}", empty.caret(0));
+        assert!(empty.height() > 5.0 && empty.hit(50.0, 3.0) == 0);
+
+        let l = lay("", Align::Right);
+        assert!((l.caret(0).0 - 400.0).abs() < 1.0, "{:?}", l.caret(0));
+
+        let l = lay("ab\u{2028}cd", Align::Left);
+        let (a, b, c) = (l.caret(0), l.caret(2), l.caret(3));
+        assert!(a.0 < 1.0 && b.0 > a.0 && (a.1 - b.1).abs() < 0.1, "{a:?} {b:?}");
+        assert!(c.0 < 1.0 && c.1 > a.1 + 5.0, "{c:?}");
+        // Clicking behind the end of a line stays on that line.
+        assert_eq!((l.hit(300.0, 3.0), l.hit(300.0, c.1 + 3.0), l.hit(-5.0, c.1 + 3.0)), (2, 5, 3));
+        for off in 0..=5 {
+            let p = l.caret(off);
+            assert_eq!(l.hit(p.0, p.1 + 3.0), off);
+        }
+        assert_eq!(l.rects(0, 5).len(), 2);
+
+        let end = lay("ab\u{2028}", Align::Left);
+        assert!(end.caret(3).1 > 5.0 && end.caret(3).0 < 1.0, "{:?}", end.caret(3));
+
+        let t = lay("a\tb\tc", Align::Left);
+        assert!((t.caret(2).0 - 72.0).abs() < 0.5 && (t.caret(4).0 - 144.0).abs() < 0.5, "{:?} {:?}", t.caret(2), t.caret(4));
+
+        // Two units, one character.
+        let e = lay("x\u{1F600}y", Align::Left);
+        assert!(e.caret(1).0 < e.caret(3).0 && e.caret(3).0 < e.caret(4).0);
     }
 }

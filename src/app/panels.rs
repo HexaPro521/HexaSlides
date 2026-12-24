@@ -1,5 +1,5 @@
 //! Menus, toolbar, slide list, slide sorter, notes, status bar and dialogs.
-use super::widgets::{BLUE, Named, glyph, icon, tool, tool_menu};
+use super::widgets::{self, BLUE, Named, glyph, icon, tool, tool_menu};
 use super::{After, App, Cmd, Dialog, Thumb, Tool};
 use crate::layouts::LAYOUTS;
 use crate::model::*;
@@ -63,7 +63,7 @@ impl App {
     }
 
     fn item(&mut self, ui: &mut Ui, name: &str, keys: &str, on: bool, c: Cmd) {
-        if ui.add_enabled(on, egui::Button::new(name).shortcut_text(keys.to_string())).clicked() {
+        if ui.add_enabled(on, egui::Button::new(name).shortcut_text(widgets::keys(keys))).clicked() {
             ui.close();
             self.run(c, ui.ctx());
         }
@@ -218,7 +218,7 @@ impl App {
                 run = Some(Redo);
             }
             ui.separator();
-            if ui.button("New slide").on_hover_text("New slide (Ctrl+M)").clicked() {
+            if ui.button("New slide").on_hover_text(widgets::keys("New slide (Ctrl+M)")).clicked() {
                 run = Some(NewSlide);
             }
             tool_menu(ui, icon::DOWN, "Choose a layout", false, |ui| self.layout_menu(ui));
@@ -367,7 +367,7 @@ impl App {
                 mark(icon::HIDDEN);
             }
             if s.transition.kind != TransKind::None || !s.anims.is_empty() {
-                mark("\u{E734}");
+                mark(icon::STAR);
             }
         }
         (resp, r)
@@ -647,7 +647,7 @@ impl App {
                     egui::ScrollArea::vertical().max_height(480.0).show(ui, |ui| {
                         egui::Grid::new("keys").num_columns(2).spacing(vec2(24.0, 6.0)).show(ui, |ui| {
                             for (k, what) in SHORTCUTS {
-                                ui.strong(*k);
+                                ui.strong(widgets::keys(k));
                                 ui.label(*what);
                                 ui.end_row();
                             }

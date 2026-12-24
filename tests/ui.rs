@@ -10,8 +10,12 @@ type H<'a> = Harness<'a, App>;
 /// Stands in for the system fonts that eframe finds when running for real.
 fn system_font(r: &egui::epaint::text::FallbackRequest<'_>) -> Option<egui::epaint::text::FontInsert> {
     let cjk = r.cluster.chars().next()? > '\u{2E80}';
-    let file = if cjk { "msyh.ttc" } else { "seguisym.ttf" };
-    let data = std::fs::read(format!("C:/Windows/Fonts/{file}")).ok()?;
+    let files: [&str; 3] = if cjk {
+        ["C:/Windows/Fonts/msyh.ttc", "/usr/share/fonts/opentype/noto/NotoSansCJK-Regular.ttc", "/System/Library/Fonts/PingFang.ttc"]
+    } else {
+        ["C:/Windows/Fonts/seguisym.ttf", "/usr/share/fonts/truetype/dejavu/DejaVuSans.ttf", "/System/Library/Fonts/Apple Symbols.ttf"]
+    };
+    let (file, data) = files.iter().find_map(|f| Some((*f, std::fs::read(f).ok()?)))?;
     Some(egui::epaint::text::FontInsert::new(file, egui::FontData::from_owned(data), vec![]))
 }
 fn app() -> H<'static> {

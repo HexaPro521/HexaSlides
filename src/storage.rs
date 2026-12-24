@@ -153,18 +153,32 @@ impl Default for Settings {
     }
 }
 
-fn app_dir(var: &str) -> Option<PathBuf> {
-    let d = PathBuf::from(std::env::var_os(var)?).join("HexaSlides");
+/// Folders for settings, and for data that belongs to this computer only.
+#[derive(Clone, Copy)]
+enum Place {
+    Settings,
+    Local,
+}
+fn app_dir(place: Place) -> Option<PathBuf> {
+    let var = |n: &str| std::env::var_os(n).filter(|v| !v.is_empty()).map(PathBuf::from);
+    let d = if cfg!(windows) {
+        var(if let Place::Settings = place { "APPDATA" } else { "LOCALAPPDATA" })?.join("HexaSlides")
+    } else if cfg!(target_os = "macos") {
+        var("HOME")?.join("Library/Application Support/HexaSlides")
+    } else {
+        let (own, usual) = if let Place::Settings = place { ("XDG_CONFIG_HOME", ".config") } else { ("XDG_STATE_HOME", ".local/state") };
+        var(own).or_else(|| Some(var("HOME")?.join(usual)))?.join("hexaslides")
+    };
     fs::create_dir_all(&d).ok()?;
     Some(d)
 }
 impl Settings {
     pub fn load() -> Self {
-        let read = || serde_json::from_slice(&fs::read(app_dir("APPDATA")?.join("settings.json")).ok()?).ok();
+        let read = || serde_json::from_slice(&fs::read(app_dir(Place::Settings)?.join("settings.json")).ok()?).ok();
         read().unwrap_or_default()
     }
     pub fn save(&self) {
-        if let (Some(d), Ok(j)) = (app_dir("APPDATA"), serde_json::to_vec_pretty(self)) {
+        if let (Some(d), Ok(j)) = (app_dir(Place::Settings), serde_json::to_vec_pretty(self)) {
             let _ = write_atomic(&d.join("settings.json"), &j);
         }
     }
@@ -183,7 +197,7 @@ pub struct Recovery {
 }
 impl Recovery {
     pub fn start() -> Option<Self> {
-        let dir = app_dir("LOCALAPPDATA")?;
+        let dir = app_dir(Place::Local)?;
         let stamp = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).ok()?.as_millis();
         let name = format!("recovery-{}-{stamp}", std::process::id());
         let lock_path = dir.join(format!("{name}.lock"));
@@ -196,12 +210,17 @@ impl Recovery {
             let _ = write_atomic(&self.path, &b);
         }
     }
+    /// Leaves a copy behind for the next start.
+    pub fn leave(self, doc: &Document) {
+        self.write(doc);
+        std::mem::forget(self);
+    }
     pub fn clear(&self) {
         let _ = fs::remove_file(&self.path);
     }
     /// Files left behind by instances that are no longer running.
     pub fn orphans() -> Vec<PathBuf> {
-        let Some(dir) = app_dir("LOCALAPPDATA") else { return vec![] };
+        let Some(dir) = app_dir(Place::Local) else { return vec![] };
         let mut out = vec![];
         for e in fs::read_dir(dir).into_iter().flatten().flatten() {
             let p = e.path();

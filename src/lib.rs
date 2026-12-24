@@ -1,6 +1,6 @@
-//! HexaSlides: a presentation editor for Windows.
+//! HexaSlides: a presentation editor.
 //!
-//! `model` is the document, `render` draws it with Direct2D/DirectWrite (used by the canvas,
+//! `model` is the document, `render` draws it (used by the canvas,
 //! thumbnails, slide show and exports alike), and `app` and its submodules are the interface.
 pub mod app;
 pub mod export;

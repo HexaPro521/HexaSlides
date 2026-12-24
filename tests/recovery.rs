@@ -18,12 +18,22 @@ fn work_survives_a_crash() {
     unsafe {
         std::env::set_var("LOCALAPPDATA", &dir);
         std::env::set_var("APPDATA", &dir);
+        std::env::set_var("HOME", &dir);
+        std::env::set_var("XDG_CONFIG_HOME", &dir);
+        std::env::set_var("XDG_STATE_HOME", &dir);
     }
+    let data = dir.join(if cfg!(windows) {
+        "HexaSlides"
+    } else if cfg!(target_os = "macos") {
+        "Library/Application Support/HexaSlides"
+    } else {
+        "hexaslides"
+    });
     let mut a = start();
     assert!(a.state().dialog.is_none());
     a.state_mut().add(Element::text_box("precious", TextStyle::default(), 10.0, 10.0, 200.0, 30.0));
     a.run_steps(70);
-    let files = || std::fs::read_dir(dir.join("HexaSlides")).unwrap().flatten().map(|e| e.path()).collect::<Vec<_>>();
+    let files = || std::fs::read_dir(&data).unwrap().flatten().map(|e| e.path()).collect::<Vec<_>>();
     let copy = files().into_iter().find(|p| p.extension().is_some_and(|e| e == "hexa")).expect("autosaved");
 
     // While the first is running, a second one must not claim its work.

@@ -3,14 +3,6 @@ use crate::model::*;
 use crate::render::{Opts, Renderer};
 use crate::storage::{Res, write_atomic};
 use std::path::{Path, PathBuf};
-use std::time::{Duration, Instant};
-use windows::Win32::Graphics::Direct2D::Common::D2D_SIZE_F;
-use windows::Win32::Graphics::Direct2D::*;
-use windows::Win32::Graphics::Imaging::{CLSID_WICImagingFactory, IWICImagingFactory};
-use windows::Win32::Storage::Xps::Printing::*;
-use windows::Win32::System::Com::*;
-use windows::Win32::UI::Shell::SHCreateStreamOnFileEx;
-use windows::core::{HSTRING, w};
 
 /// Pixels of a slide without alpha.
 fn rgb(r: &mut Renderer, doc: &Document, i: usize, width: u32) -> Res<image::RgbImage> {
@@ -41,7 +33,7 @@ fn visible(doc: &Document) -> Vec<usize> {
     (0..doc.slides.len()).filter(|i| !doc.slides[*i].hidden).collect()
 }
 
-/// Vector PDF through Windows' own PDF printer, or a PDF made of pictures if that is missing.
+/// Vector PDF, or a PDF made of pictures if that fails, as it does without a PDF printer on Windows.
 /// Returns false when it had to fall back.
 pub fn pdf(r: &mut Renderer, doc: &Document, path: &Path) -> Res<bool> {
     let pages = visible(doc);
@@ -49,55 +41,13 @@ pub fn pdf(r: &mut Renderer, doc: &Document, path: &Path) -> Res<bool> {
         return Err("Every slide is hidden, so there is nothing to export.".into());
     }
     let tmp = path.with_extension("pdf.tmp");
-    let vector = vector_pdf(r, doc, &pages, &tmp).map_err(|e| e.to_string()).and_then(|_| wait_for_pdf(&tmp));
+    let vector = crate::render::pdf(r, doc, &pages, &tmp);
     let result = match vector {
         Ok(()) => std::fs::rename(&tmp, path).map(|_| true).map_err(|e| format!("Could not save {}: {e}", path.display())),
         Err(_) => raster_pdf(r, doc, &pages).and_then(|b| write_atomic(path, &b)).map(|_| false),
     };
     let _ = std::fs::remove_file(&tmp);
     result
-}
-
-fn vector_pdf(r: &mut Renderer, doc: &Document, pages: &[usize], path: &Path) -> windows::core::Result<()> {
-    unsafe {
-        let _ = CoInitializeEx(None, COINIT_APARTMENTTHREADED);
-        let mode = STGM_CREATE.0 | STGM_WRITE.0 | STGM_SHARE_DENY_WRITE.0;
-        let stream = SHCreateStreamOnFileEx(&HSTRING::from(path), mode, 0x80, true, None)?;
-        let factory: IPrintDocumentPackageTargetFactory = CoCreateInstance(&PrintDocumentPackageTargetFactory, None, CLSCTX_INPROC_SERVER)?;
-        let target = factory.CreateDocumentPackageTargetForPrintJob(w!("Microsoft Print to PDF"), w!("HexaSlides"), &stream, None)?;
-        let wic: IWICImagingFactory = CoCreateInstance(&CLSID_WICImagingFactory, None, CLSCTX_INPROC_SERVER)?;
-        let props = D2D1_PRINT_CONTROL_PROPERTIES { fontSubset: D2D1_PRINT_FONT_SUBSET_MODE_DEFAULT, rasterDPI: 200.0, colorSpace: D2D1_COLOR_SPACE_SRGB };
-        let control = r.device.CreatePrintControl(&wic, &target, Some(&props))?;
-        // Print pages are measured in 1/96 inch, slides in points.
-        let k = 96.0 / 72.0;
-        let size = D2D_SIZE_F { width: doc.width * k, height: doc.height * k };
-        for i in pages {
-            let list = r.record(doc, *i, k)?;
-            control.AddPage(&list, size, None, None, None)?;
-        }
-        control.Close()
-    }
-}
-
-/// The printer finishes in the background; wait until the file is complete.
-fn wait_for_pdf(path: &Path) -> Res<()> {
-    let start = Instant::now();
-    let mut last = (0, Instant::now());
-    loop {
-        if let Ok(b) = std::fs::read(path) {
-            let tail = &b[b.len().saturating_sub(32)..];
-            if b.starts_with(b"%PDF") && tail.windows(5).any(|w| w == b"%%EOF") {
-                return Ok(());
-            }
-            if b.len() != last.0 {
-                last = (b.len(), Instant::now());
-            }
-        }
-        if last.1.elapsed() > Duration::from_secs(15) || start.elapsed() > Duration::from_secs(180) {
-            return Err("The PDF printer did not answer.".into());
-        }
-        std::thread::sleep(Duration::from_millis(40));
-    }
 }
 
 pub fn raster_pdf(r: &mut Renderer, doc: &Document, pages: &[usize]) -> Res<Vec<u8>> {
