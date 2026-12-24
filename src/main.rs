@@ -1,0 +1,47 @@
+#![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
+use eframe::egui;
+use hexaslides::{app::App, export, render::Renderer, storage};
+use std::path::PathBuf;
+
+/// `hexaslides --convert input output` where the output is .pdf, .pptx, .hexa, or a folder
+/// that receives one PNG per slide.
+fn convert(from: PathBuf, to: PathBuf) -> Result<(), String> {
+    let doc = storage::load(&from)?;
+    let start = || Renderer::new().map_err(|e| e.to_string());
+    match storage::ext_of(&to).as_str() {
+        "pdf" => export::pdf(&mut start()?, &doc, &to).map(|_| ()),
+        "pptx" | storage::EXT => storage::save(&to, &doc),
+        "" => export::all_png(&mut start()?, &doc, 1920, &to).map(|_| ()),
+        x => Err(format!("Can't convert to .{x}")),
+    }
+}
+
+fn main() {
+    let args: Vec<PathBuf> = std::env::args_os().skip(1).map(PathBuf::from).collect();
+    if args.first().is_some_and(|a| a.as_os_str() == "--convert") {
+        let r = match args.as_slice() {
+            [_, from, to] => convert(from.clone(), to.clone()),
+            _ => Err("Usage: hexaslides --convert INPUT OUTPUT".into()),
+        };
+        if let Err(e) = r {
+            eprintln!("{e}");
+            std::process::exit(1);
+        }
+        return;
+    }
+    let show = args.first().is_some_and(|a| a.as_os_str() == "--show");
+    let mut viewport = egui::ViewportBuilder::default().with_title("HexaSlides").with_inner_size([1360.0, 820.0]).with_min_inner_size([900.0, 560.0]).with_drag_and_drop(true);
+    if let Ok(i) = eframe::icon_data::from_png_bytes(include_bytes!("../assets/icon.png")) {
+        viewport = viewport.with_icon(i);
+    }
+    let options = eframe::NativeOptions { viewport, ..Default::default() };
+    let open = args.into_iter().nth(show as usize);
+    let run = eframe::run_native("HexaSlides", options, Box::new(move |cc| {
+        let mut app = App::new(&cc.egui_ctx, true, open)?;
+        app.show_at_start = show;
+        Ok(Box::new(app))
+    }));
+    if let Err(e) = run {
+        rfd::MessageDialog::new().set_level(rfd::MessageLevel::Error).set_title("HexaSlides").set_description(format!("HexaSlides could not start.\n\n{e}")).show();
+    }
+}

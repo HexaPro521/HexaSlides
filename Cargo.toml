@@ -1,0 +1,63 @@
+[package]
+name = "hexaslides"
+version = "1.0.0"
+edition = "2024"
+description = "A presentation editor for Windows"
+build = "build.rs"
+
+[lib]
+name = "hexaslides"
+path = "src/lib.rs"
+
+[[bin]]
+name = "hexaslides"
+path = "src/main.rs"
+
+[dependencies]
+eframe = "0.38.1"
+serde = { version = "1", features = ["derive", "rc"] }
+serde_json = "1"
+rfd = "0.18.0"
+arboard = "3.7.0"
+roxmltree = "0.21"
+image = { version = "0.25.10", default-features = false, features = ["png", "jpeg", "gif", "bmp", "webp"] }
+zip = { version = "9.10.1", default-features = false, features = ["deflate"] }
+
+windows-numerics = "0.3.1"
+
+[dependencies.windows]
+version = "0.62.2"
+features = [
+    "Foundation_Numerics",
+    "Win32_Foundation",
+    "Win32_Graphics_Direct2D",
+    "Win32_Graphics_Direct2D_Common",
+    "Win32_Graphics_Direct3D",
+    "Win32_Graphics_Direct3D11",
+    "Win32_Graphics_DirectWrite",
+    "Win32_Graphics_Dxgi",
+    "Win32_Graphics_Dxgi_Common",
+    "Win32_Graphics_Imaging",
+    "Win32_Graphics_Printing",
+    "Win32_Storage_Xps_Printing",
+    "Win32_System_Com",
+    "Win32_System_Com_StructuredStorage",
+    "Win32_UI_Shell",
+]
+
+[dev-dependencies]
+egui_kittest = { version = "0.38.1", features = ["eframe", "wgpu"] }
+
+[build-dependencies]
+winresource = "0.1"
+
+[profile.dev]
+opt-level = 1
+debug = "line-tables-only"
+
+[profile.dev.package."*"]
+opt-level = 2
+
+[profile.release]
+lto = "thin"
+strip = true
