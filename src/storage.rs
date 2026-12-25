@@ -11,7 +11,8 @@ use std::sync::Arc;
 use zip::write::SimpleFileOptions;
 
 pub type Res<T> = Result<T, String>;
-pub const EXT: &str = "hexa";
+/// The app's own file type. Older versions called it `.hexa`.
+pub const EXT: &str = hexa_ui::SLIDES.ext;
 
 pub fn err(what: &str) -> impl Fn(&dyn std::fmt::Display) -> String + '_ {
     move |e| format!("{what}: {e}")
@@ -164,7 +165,7 @@ pub struct Settings {
 }
 impl Default for Settings {
     fn default() -> Self {
-        Self { recent: vec![], dark: false, snap: true, grid: false, notes: true, presenter: true, motion: None }
+        Self { recent: vec![], dark: true, snap: true, grid: false, notes: true, presenter: true, motion: None }
     }
 }
 
@@ -266,7 +267,7 @@ impl Recovery {
             let lock = p.with_extension("lock");
             // Without a lock file it was offered before, but neither recovered nor discarded.
             let free = !lock.exists() || File::open(&lock).is_ok_and(|f| f.try_lock().is_ok());
-            if free && ext_of(&p) == EXT {
+            if free && hexa_ui::SLIDES.is_own(&ext_of(&p)) {
                 out.push(p);
             } else if free && ext_of(&p) == "lock" {
                 let _ = fs::remove_file(&p);

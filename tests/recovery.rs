@@ -34,7 +34,7 @@ fn work_survives_a_crash() {
     a.state_mut().add(Element::text_box("precious", TextStyle::default(), 10.0, 10.0, 200.0, 30.0));
     a.run_steps(70);
     let files = || std::fs::read_dir(&data).unwrap().flatten().map(|e| e.path()).collect::<Vec<_>>();
-    let copy = files().into_iter().find(|p| p.extension().is_some_and(|e| e == "hexa")).expect("autosaved");
+    let copy = files().into_iter().find(|p| p.extension().is_some_and(|e| e == "hexaslides")).expect("autosaved");
 
     // While the first is running, a second one must not claim its work.
     let b = start();

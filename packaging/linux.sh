@@ -22,6 +22,7 @@ tar -C dist --owner=0 --group=0 -czf "dist/$name.tar.gz" "$name"
 root=dist/root
 install -Dm755 "$exe" "$root/usr/bin/hexaslides"
 install -Dm644 "$here/hexaslides.desktop" "$root/usr/share/applications/hexaslides.desktop"
+install -Dm644 "$here/../vendor/hexa-ui/mime/hexaslides.xml" "$root/usr/share/mime/packages/hexaslides.xml"
 install -Dm644 "$here/../assets/icon.png" "$root/usr/share/icons/hicolor/256x256/apps/hexaslides.png"
 install -Dm644 "$here/../assets/Phosphor-LICENSE.txt" "$root/usr/share/doc/hexaslides/Phosphor-LICENSE.txt"
 mkdir -p "$root/DEBIAN"

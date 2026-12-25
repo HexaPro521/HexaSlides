@@ -16,7 +16,7 @@ impl App {
     /// Opens a dropped presentation, or inserts a dropped picture.
     fn dropped(&mut self, ctx: &egui::Context, p: PathBuf, read: impl FnOnce(&Path) -> Option<Vec<u8>>) {
         match storage::ext_of(&p).as_str() {
-            "hexa" | "pptx" | "ppsx" | "potx" | "pptm" => self.guarded(ctx, After::Open(Some(p))),
+            storage::EXT | "hexa" | "pptx" | "ppsx" | "potx" | "pptm" => self.guarded(ctx, After::Open(Some(p))),
             _ => match read(&p).is_some_and(|b| self.insert_image(b)) {
                 true => {}
                 false => self.fail(format!("{} is neither a presentation nor a picture HexaSlides can read.", p.display())),
@@ -29,7 +29,7 @@ impl App {
 impl App {
     pub(super) fn save(&mut self, ask: bool) -> bool {
         let target = match &self.path {
-            Some(p) if !ask && matches!(storage::ext_of(p).as_str(), "hexa" | "pptx") => Some(p.clone()),
+            Some(p) if !ask && matches!(storage::ext_of(p).as_str(), storage::EXT | "hexa" | "pptx") => Some(p.clone()),
             _ => rfd::FileDialog::new()
                 .add_filter("HexaSlides presentation", &[storage::EXT])
                 .add_filter("PowerPoint presentation", &["pptx"])
@@ -39,12 +39,12 @@ impl App {
         target.is_some_and(|p| self.save_to(&p))
     }
     pub(super) fn pick_presentation(&mut self, _: &egui::Context) {
-        if let Some(p) = rfd::FileDialog::new().add_filter("Presentations", &[storage::EXT, "pptx", "ppsx", "potx", "pptm"]).pick_file() {
+        if let Some(p) = rfd::FileDialog::new().add_filter("Presentations", &[storage::EXT, "hexa", "pptx", "ppsx", "potx", "pptm"]).pick_file() {
             self.open_path(&p);
         }
     }
     pub(super) fn pick_slides(&mut self, _: &egui::Context) {
-        if let Some(p) = rfd::FileDialog::new().add_filter("Presentations", &[storage::EXT, "pptx"]).pick_file() {
+        if let Some(p) = rfd::FileDialog::new().add_filter("Presentations", &[storage::EXT, "hexa", "pptx"]).pick_file() {
             self.insert_slides_file(&p);
         }
     }
@@ -97,7 +97,7 @@ impl App {
             self.dialog = Some(Dialog::SaveAs(self.file_stem()));
             return false;
         }
-        let same = self.path.clone().filter(|p| matches!(storage::ext_of(p).as_str(), "hexa" | "pptx"));
+        let same = self.path.clone().filter(|p| matches!(storage::ext_of(p).as_str(), storage::EXT | "hexa" | "pptx"));
         let p = same.unwrap_or_else(|| format!("{}.{}", self.file_stem(), storage::EXT).into());
         self.save_to(&p)
     }
@@ -112,7 +112,7 @@ impl App {
         self.dialog = Some(Dialog::SaveAs(n));
         ui.add_space(8.0);
         ui.horizontal(|ui| {
-            for (label, ext) in [("HexaSlides (.hexa)", storage::EXT), ("PowerPoint (.pptx)", "pptx")] {
+            for (label, ext) in [("HexaSlides (.hexaslides)", storage::EXT), ("PowerPoint (.pptx)", "pptx")] {
                 if ui.add_enabled(ok, egui::Button::new(label)).clicked() {
                     self.dialog = None;
                     if self.save_to(Path::new(&format!("{}.{ext}", clean.trim()))) {

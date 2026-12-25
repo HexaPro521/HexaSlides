@@ -74,7 +74,7 @@ pub fn collect(which: impl Fn(&Want) -> bool) -> Vec<(Want, Got)> {
     INBOX.with_borrow_mut(|i| i.extract_if(.., |x| which(&x.0)).collect())
 }
 
-pub const PRESENTATIONS: &str = ".hexa,.pptx,.ppsx,.potx,.pptm";
+pub const PRESENTATIONS: &str = ".hexaslides,.hexa,.pptx,.ppsx,.potx,.pptm";
 pub const PICTURES: &str = ".png,.jpg,.jpeg,.gif,.bmp,.webp";
 
 pub fn ask_file(want: Want, accept: &'static str, ctx: &eframe::egui::Context) {

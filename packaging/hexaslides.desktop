@@ -6,5 +6,5 @@ Exec=hexaslides %f
 Icon=hexaslides
 Terminal=false
 Categories=Office;Presentation;
-MimeType=application/vnd.openxmlformats-officedocument.presentationml.presentation;
+MimeType=application/x-hexaslides;application/vnd.openxmlformats-officedocument.presentationml.presentation;
 StartupWMClass=hexaslides

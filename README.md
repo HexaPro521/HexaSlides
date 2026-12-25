@@ -5,10 +5,10 @@ The web version is at https://hexaslides.netlify.app.
 
     cargo build --release          # target/release/hexaslides
     cargo test                     # set HEXA_OUT to an existing folder to keep the test pictures
-    hexaslides --convert in.pptx out.pdf    # also .pptx, .hexa, or a folder for PNGs
+    hexaslides --convert in.pptx out.pdf    # also .pptx, .hexaslides, or a folder for PNGs
     hexaslides --show talk.pptx             # start presenting right away
 
-Files are saved as `.hexa` (a zip with `document.json` and media) or `.pptx`.
+Files are saved as `.hexaslides` (older versions: `.hexa`; a zip with `document.json` and media) or `.pptx`.
 Press F1 in the program for keyboard shortcuts.
 
 Objects, or single lines of a text, can come in, leave, draw attention and move along paths; slides
@@ -53,3 +53,13 @@ then push the tag. GitHub builds the programs for all systems and adds them to i
 `try/linux`, `try/linux32`, `try/macos` or `try/windows` builds and checks one system without a release.
 
 The icons outside Windows are from Phosphor (MIT license, `assets/Phosphor-LICENSE.txt`).
+
+## Releases
+
+`release.ps1` in the folder above this one makes the downloads of every Hexa app in the same way:
+
+    ..\release.ps1 HexaSlides
+
+They go to `Releases\HexaSlides\<version>` there, as `HexaSlides-<version>-<system>`, with their checksums.
+The look (colours, fonts, the gradient, icons) is shared too: change it in `Shared\hexa-ui`, then run
+`Shared\sync.ps1`, which updates the copy in `vendor/hexa-ui`.

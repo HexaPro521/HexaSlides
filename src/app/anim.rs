@@ -9,10 +9,7 @@ pub const CALM: f32 = 0.2;
 
 /// Turns the motion on or off.
 pub fn set(ctx: &egui::Context, on: bool) {
-    ctx.all_styles_mut(|s| {
-        s.animation_time = if on { QUICK } else { 0.0 };
-        s.scroll_animation = if on { Default::default() } else { egui::style::ScrollAnimation::none() };
-    });
+    hexa_ui::motion(ctx, on);
 }
 pub fn is_on(ctx: &egui::Context) -> bool {
     ctx.global_style().animation_time > 0.0

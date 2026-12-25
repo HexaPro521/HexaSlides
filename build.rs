@@ -1,3 +1,6 @@
+#[path = "vendor/hexa-ui/build/exe.rs"]
+mod exe;
+
 fn main() {
     let on = |name: &str| std::env::var_os(name).is_some();
     // `portable`: draw with Skia (or the canvas of a browser) and bring our own icons, instead
@@ -6,10 +9,5 @@ fn main() {
     if !on("CARGO_CFG_WINDOWS") || on("CARGO_FEATURE_SKIA") {
         println!("cargo:rustc-cfg=portable");
     }
-    println!("cargo:rerun-if-changed=assets/icon.ico");
-    if on("CARGO_CFG_WINDOWS") {
-        let mut r = winresource::WindowsResource::new();
-        r.set_icon("assets/icon.ico").set("ProductName", "HexaSlides").set("FileDescription", "HexaSlides");
-        r.compile().expect("the icon could not be compiled into the program");
-    }
+    exe::describe("HexaSlides", "HexaSlides presentations");
 }

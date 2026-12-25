@@ -1,6 +1,6 @@
 //! The editing area: draws the slide and handles selecting, dragging, drawing and typing.
 use super::show::blend;
-use super::widgets::BLUE;
+use super::widgets::MARK;
 use super::{App, Cmd, Look, Tab, TextEdit, anim};
 use crate::geom;
 use crate::model::*;
@@ -214,7 +214,7 @@ impl App {
     fn paint(&mut self, ui: &mut Ui, rect: Rect, map: Map) {
         let p = ui.painter().with_clip_rect(rect);
         let dark = ui.visuals().dark_mode;
-        p.rect_filled(rect, 0.0, if dark { Color32::from_rgb(32, 35, 42) } else { Color32::from_rgb(228, 232, 240) });
+        p.rect_filled(rect, 0.0, Color32::from_gray(if dark { 0x1B } else { 0xE4 }));
         let page = Rect::from_min_size(map.origin, vec2(self.doc.width, self.doc.height) * map.k);
         p.rect_filled(page.translate(vec2(0.0, 2.0)).expand(2.0), 3.0, Color32::from_black_alpha(28));
 
@@ -368,7 +368,7 @@ impl App {
         let one = sel.len() == 1;
         for e in &sel {
             let locked = Color32::from_gray(140);
-            let line = Line::new(1.5, if e.locked { locked } else { BLUE });
+            let line = Line::new(1.5, if e.locked { locked } else { MARK });
             if !(e.is_line() && one) {
                 p.add(egui::Shape::closed_line(corners(e), line));
             }
@@ -377,7 +377,7 @@ impl App {
         let new = anim::changed(ui.ctx(), egui::Id::unique("handles"), &self.sel, anim::QUICK);
         let dot = |at: Pos2, round: bool| {
             let r = Rect::from_center_size(at, Vec2::splat(8.0 * new));
-            p.rect(r, if round { 4.0 } else { 1.5 }, Color32::WHITE, Line::new(1.5 * new, BLUE), egui::StrokeKind::Middle);
+            p.rect(r, if round { 4.0 } else { 1.5 }, Color32::WHITE, Line::new(1.5 * new, MARK), egui::StrokeKind::Middle);
         };
         if self.edit.is_none() && self.tool == Tool::Select {
             if let [e] = sel.as_slice() {
@@ -388,13 +388,13 @@ impl App {
                 } else if !e.locked {
                     let top = map.to(handle_pos(e, (0, -1)));
                     let knob = self.rotate_knob(e, map);
-                    p.line_segment([top, knob], Line::new(1.0, BLUE));
+                    p.line_segment([top, knob], Line::new(1.0, MARK));
                     HANDLES.iter().for_each(|h| dot(map.to(handle_pos(e, *h)), false));
                     dot(knob, true);
                 }
             } else if let Some(b) = Self::bounds(sel.iter().copied()) {
                 let r = Rect::from_two_pos(map.to((b[0], b[1])), map.to((b[2], b[3])));
-                p.rect_stroke(r, 0.0, Line::new(1.0, BLUE.gamma_multiply(0.6)), egui::StrokeKind::Middle);
+                p.rect_stroke(r, 0.0, Line::new(1.0, MARK.gamma_multiply(0.6)), egui::StrokeKind::Middle);
                 HANDLES.iter().for_each(|h| dot(multi_handle(r, *h), false));
             }
         }
@@ -421,13 +421,13 @@ impl App {
         match &self.drag {
             Some(Drag::Marquee { start, now, .. }) => {
                 let r = Rect::from_two_pos(map.to(*start), map.to(*now));
-                p.rect(r, 0.0, BLUE.gamma_multiply(0.12), Line::new(1.0, BLUE), egui::StrokeKind::Middle);
+                p.rect(r, 0.0, MARK.gamma_multiply(0.12), Line::new(1.0, MARK), egui::StrokeKind::Middle);
             }
             Some(Drag::Create { start, now }) => {
                 if self.tool == Tool::Shape(Geom::Line) {
-                    p.line_segment([map.to(*start), map.to(*now)], Line::new(1.5, BLUE));
+                    p.line_segment([map.to(*start), map.to(*now)], Line::new(1.5, MARK));
                 } else {
-                    p.rect_stroke(Rect::from_two_pos(map.to(*start), map.to(*now)), 0.0, Line::new(1.5, BLUE), egui::StrokeKind::Middle);
+                    p.rect_stroke(Rect::from_two_pos(map.to(*start), map.to(*now)), 0.0, Line::new(1.5, MARK), egui::StrokeKind::Middle);
                 }
             }
             Some(Drag::Pen(v)) => {
@@ -456,7 +456,7 @@ impl App {
         };
         if let Some((_, b)) = self.cell_box(ed.id, ed.cell) {
             let c: Vec<Pos2> = [(b[0], b[1]), (b[0] + b[2], b[1]), (b[0] + b[2], b[1] + b[3]), (b[0], b[1] + b[3])].iter().map(|q| map.to(e.to_slide(*q))).collect();
-            p.add(egui::Shape::closed_line(c, Line::new(2.0, BLUE)));
+            p.add(egui::Shape::closed_line(c, Line::new(2.0, MARK)));
         }
         let (a, z) = ed.range();
         for r in laid.rects(a, z) {
@@ -466,7 +466,7 @@ impl App {
         let c = quad([x, y, 0.0, h]);
         let t = ui.input(|i| i.time);
         if (t * 1.8) as i64 % 2 == 0 || a != z {
-            p.line_segment([c[0], c[3]], Line::new(1.5, if ui.visuals().dark_mode { Color32::from_rgb(120, 160, 255) } else { BLUE }));
+            p.line_segment([c[0], c[3]], Line::new(1.5, ui.visuals().hyperlink_color));
         }
         ui.ctx().request_repaint_after(std::time::Duration::from_millis(280));
         let cursor = Rect::from_two_pos(c[0], c[3]);
@@ -474,7 +474,7 @@ impl App {
             // Text still being composed by an input method.
             let g = p.layout_no_wrap(ed.preedit.clone(), egui::FontId::proportional((h * map.k * 0.75).max(8.0)), Color32::BLACK);
             let r = Rect::from_min_size(cursor.min, g.size()).expand(2.0);
-            p.rect(r, 2.0, Color32::from_rgb(255, 252, 220), Line::new(1.0, BLUE), egui::StrokeKind::Outside);
+            p.rect(r, 2.0, Color32::from_rgb(255, 252, 220), Line::new(1.0, MARK), egui::StrokeKind::Outside);
             p.galley(cursor.min, g, Color32::BLACK);
         }
         let ime = egui::output::IMEOutput { purpose: Default::default(), rect: cursor, cursor_rect: cursor, should_interrupt_composition: false };

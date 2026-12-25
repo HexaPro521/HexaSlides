@@ -870,7 +870,7 @@ impl App {
             resp.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, &t.name));
             let c = |i: usize| egui::Color32::from_rgb(t.colors[i][0], t.colors[i][1], t.colors[i][2]);
             let p = ui.painter();
-            let line = if *now == t { egui::Stroke::new(2.0, widgets::BLUE) } else { egui::Stroke::new(1.0, if resp.hovered() { widgets::BLUE } else { egui::Color32::from_gray(190) }) };
+            let line = if *now == t { egui::Stroke::new(2.0, widgets::MARK) } else { egui::Stroke::new(1.0, if resp.hovered() { widgets::MARK } else { egui::Color32::from_gray(190) }) };
             p.rect(r, 4.0, c(0), line, egui::StrokeKind::Inside);
             p.text(r.left_center() + vec2(10.0, 0.0), egui::Align2::LEFT_CENTER, &t.name, egui::FontId::proportional(14.0), c(1));
             for i in 0..6 {

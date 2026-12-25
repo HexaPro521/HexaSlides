@@ -6,7 +6,7 @@ use hexaslides::{app::App, export, render::Renderer, storage};
 #[cfg(not(target_arch = "wasm32"))]
 use std::path::PathBuf;
 
-/// `hexaslides --convert input output` where the output is .pdf, .pptx, .hexa, or a folder
+/// `hexaslides --convert input output` where the output is .pdf, .pptx, .hexaslides, or a folder
 /// that receives one PNG per slide.
 #[cfg(not(target_arch = "wasm32"))]
 fn convert(from: PathBuf, to: PathBuf) -> Result<(), String> {
@@ -14,7 +14,7 @@ fn convert(from: PathBuf, to: PathBuf) -> Result<(), String> {
     let start = || Renderer::new().map_err(|e| e.to_string());
     match storage::ext_of(&to).as_str() {
         "pdf" => export::pdf(&mut start()?, &doc, &to).map(|_| ()),
-        "pptx" | storage::EXT => storage::save(&to, &doc),
+        "pptx" | "hexa" | storage::EXT => storage::save(&to, &doc),
         "" => export::all_png(&mut start()?, &doc, 1920, &to).map(|_| ()),
         x => Err(format!("Can't convert to .{x}")),
     }
@@ -40,10 +40,7 @@ fn main() {
         return;
     }
     let show = args.first().is_some_and(|a| a.as_os_str() == "--show");
-    let mut viewport = egui::ViewportBuilder::default().with_title("HexaSlides").with_app_id("hexaslides").with_inner_size([1360.0, 820.0]).with_min_inner_size([900.0, 560.0]).with_drag_and_drop(true);
-    if let Ok(i) = eframe::icon_data::from_png_bytes(include_bytes!("../assets/icon.png")) {
-        viewport = viewport.with_icon(i);
-    }
+    let viewport = egui::ViewportBuilder::default().with_title("HexaSlides").with_app_id("hexaslides").with_inner_size([1360.0, 820.0]).with_min_inner_size([900.0, 560.0]).with_drag_and_drop(true).with_icon(hexa_ui::window_icon(&hexa_ui::SLIDES));
     let mut options = eframe::NativeOptions { viewport, ..Default::default() };
     if let eframe::egui_wgpu::WgpuSetup::CreateNew(s) = &mut options.wgpu_options.wgpu_setup {
         s.native_adapter_selector = Some(std::sync::Arc::new(hexaslides::render::best_adapter));

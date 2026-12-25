@@ -1,5 +1,5 @@
 //! Menus, toolbar, slide list, slide sorter, notes, status bar and dialogs.
-use super::widgets::{self, BLUE, Named, glyph, icon, tool, tool_menu};
+use super::widgets::{self, MARK, Named, glyph, icon, tool, tool_menu};
 #[cfg(not(target_arch = "wasm32"))]
 use super::After;
 use super::{App, Cmd, Dialog, Thumb, Tool, anim};
@@ -40,6 +40,7 @@ const WEB: bool = cfg!(target_arch = "wasm32");
 impl App {
     pub(super) fn panels(&mut self, ui: &mut Ui) {
         ui.add_enabled_ui(self.dialog.is_none(), |ui| {
+            hexa_ui::strip(ui, &hexa_ui::SLIDES);
             egui::Panel::top("menu").show(ui, |ui| self.menu(ui));
             egui::Panel::top("tools").show(ui, |ui| self.toolbar(ui));
             let open = self.find.open;
@@ -305,8 +306,8 @@ impl App {
                 }
             }
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                let b = egui::Button::new((glyph(icon::PLAY).color(Color32::WHITE).size(12.0), RichText::new("Present").color(Color32::WHITE))).fill(BLUE);
-                if ui.add(b).on_hover_text("Present from this slide (Shift+F5). F5 starts at the beginning.").clicked() {
+                let b = hexa_ui::primary(ui, &hexa_ui::SLIDES, (glyph(icon::PLAY).size(12.0), "Present"));
+                if b.on_hover_text("Present from this slide (Shift+F5). F5 starts at the beginning.").clicked() {
                     run = Some(PlayHere);
                 }
             });
@@ -325,7 +326,7 @@ impl App {
             for x in 0..cols {
                 let c = Rect::from_min_size(r.min + vec2(x as f32, y as f32) * s, Vec2::splat(s)).shrink(1.5);
                 let on = at.is_some_and(|a| x <= a.0 && y <= a.1);
-                ui.painter().rect(c, 2.0, if on { BLUE.gamma_multiply(0.35) } else { Color32::TRANSPARENT }, Line::new(1.0, Color32::from_gray(160)), egui::StrokeKind::Inside);
+                ui.painter().rect(c, 2.0, if on { MARK.gamma_multiply(0.35) } else { Color32::TRANSPARENT }, Line::new(1.0, Color32::from_gray(160)), egui::StrokeKind::Inside);
             }
         }
         ui.label(at.map_or("Choose a size".into(), |a| format!("{} x {}", a.0 + 1, a.1 + 1)));
@@ -381,10 +382,10 @@ impl App {
             }
             let on = i == self.cur;
             let (now, over) = (ctx.animate_bool(resp.id.with("on"), on), ctx.animate_bool(resp.id.with("over"), resp.hovered()));
-            let color = anim::mix(anim::mix(Color32::from_gray(170), BLUE.gamma_multiply(0.5), over), BLUE, now);
+            let color = anim::mix(anim::mix(Color32::from_gray(170), MARK.gamma_multiply(0.5), over), MARK, now);
             let edge = Line::new((1.0 + 0.5 * over).max(1.0 + 1.5 * now), color.gamma_multiply(grown));
             p.rect_stroke(r, 2.0, edge, egui::StrokeKind::Outside);
-            let c = if on { BLUE } else { ui.visuals().weak_text_color() };
+            let c = if on { ui.visuals().hyperlink_color } else { ui.visuals().weak_text_color() };
             p.text(pos2(full.left() + 10.0, r.top() + 2.0), egui::Align2::CENTER_TOP, i + 1, FontId::proportional(12.0), c);
             let mut y = r.top() + 20.0;
             let mut mark = |t: &str| {
@@ -509,7 +510,7 @@ impl App {
                 if done && to != from {
                     self.move_slide(from, to);
                 } else if !done && to != from {
-                    ui.painter().hline(rects[0].x_range(), y, Line::new(3.0, BLUE));
+                    ui.painter().hline(rects[0].x_range(), y, Line::new(3.0, MARK));
                 }
                 if !done {
                     self.carried(ui, from, w, p);
@@ -551,7 +552,7 @@ impl App {
                     self.move_slide(from, to);
                 } else if !done && to != from {
                     let (x, r) = if gap < rects.len() { (rects[gap].left() - 8.0, rects[gap]) } else { (rects[gap - 1].right() + 8.0, rects[gap - 1]) };
-                    ui.painter().vline(x, r.y_range(), Line::new(3.0, BLUE));
+                    ui.painter().vline(x, r.y_range(), Line::new(3.0, MARK));
                 }
                 if !done {
                     self.carried(ui, from, w, p);
@@ -587,7 +588,7 @@ impl App {
                         ui.ctx().request_repaint();
                     }
                     ui.separator();
-                    ui.label(RichText::new(t).color(BLUE.gamma_multiply(shown)));
+                    ui.label(RichText::new(t).color(ui.visuals().hyperlink_color.gamma_multiply(shown)));
                     ui.ctx().request_repaint_after_secs((left - 0.4).max(0.02));
                 } else {
                     self.toast = None;
@@ -676,7 +677,7 @@ impl App {
                     ui.label("This presentation has changes that have not been saved.");
                     ui.add_space(8.0);
                     ui.horizontal(|ui| {
-                        if ui.add(egui::Button::new(RichText::new("Save").color(Color32::WHITE)).fill(BLUE)).clicked() {
+                        if hexa_ui::primary(ui, &hexa_ui::SLIDES, "Save").clicked() {
                             self.dialog = None;
                             if self.save(false) {
                                 self.perform(ctx, after.clone());
@@ -696,7 +697,7 @@ impl App {
                     ui.label(if WEB { "Your last presentation was closed before it was saved. This browser kept a copy." } else { "HexaSlides did not close properly last time. An automatic copy of your work was kept." });
                     ui.add_space(8.0);
                     ui.horizontal(|ui| {
-                        if ui.add(egui::Button::new(RichText::new("Recover").color(Color32::WHITE)).fill(BLUE)).clicked() {
+                        if hexa_ui::primary(ui, &hexa_ui::SLIDES, "Recover").clicked() {
                             self.dialog = None;
                             self.recover(files);
                         }
@@ -712,7 +713,7 @@ impl App {
                     ui.heading("Something went wrong");
                     ui.label(e);
                     ui.add_space(8.0);
-                    if ui.button("OK").clicked() {
+                    if hexa_ui::primary(ui, &hexa_ui::SLIDES, "OK").clicked() {
                         self.dialog = None;
                     }
                 }

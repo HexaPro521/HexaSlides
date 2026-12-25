@@ -1,6 +1,6 @@
 //! The slide show: steps, animations, transitions and the presenter's view.
 use super::App;
-use super::widgets::{BLUE, c32, icon, tool};
+use super::widgets::{c32, icon, tool};
 use crate::model::*;
 use crate::motion::{self, length, state};
 use crate::render::{Opts, Shown, View};
@@ -444,7 +444,7 @@ impl App {
                 if ui.button("Previous").clicked() {
                     act = Some(-1);
                 }
-                if ui.add(egui::Button::new(RichText::new("Next").color(Color32::WHITE)).fill(BLUE).min_size(vec2(90.0, 0.0))).clicked() {
+                if hexa_ui::primary(ui, &hexa_ui::SLIDES, "Next").clicked() {
                     act = Some(1);
                 }
                 ui.label(format!("Slide {} of {}", cur + 1, self.doc.slides.len()));
