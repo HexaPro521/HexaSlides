@@ -1073,6 +1073,11 @@ pub fn read(bytes: &[u8]) -> Res<Document> {
     if let Some(s) = kid(root, "sldSz") {
         (doc.width, doc.height) = (pts(s, "cx").unwrap_or(960.0), pts(s, "cy").unwrap_or(540.0));
     }
+    doc.repeat = xml
+        .get("ppt/presProps.xml")
+        .and_then(|x| kid(x.root_element(), "showPr"))
+        .and_then(|s| attr(s, "loop"))
+        .is_some_and(|v| v == "1" || v == "true");
     let order: Vec<&str> = kid(root, "sldIdLst").into_iter().flat_map(kids).filter_map(|s| Some(pres.rels.get(rid(s, "id")?)?.target.as_str())).collect();
     let slide_ids: HashMap<String, Id> = order.iter().map(|t| (t.to_string(), new_id())).collect();
     let mut media = Media { files, keys: HashMap::new(), doc };

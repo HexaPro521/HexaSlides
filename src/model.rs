@@ -1079,6 +1079,8 @@ pub struct Document {
     pub theme: Arc<Theme>,
     pub slides: Vec<Arc<Slide>>,
     pub footer: Footer,
+    /// The show starts again after the last slide.
+    pub repeat: bool,
     /// Encoded picture files, keyed by `<hash>.<ext>`.
     #[serde(skip)]
     pub media: BTreeMap<String, Arc<Vec<u8>>>,
@@ -1091,6 +1093,7 @@ impl Default for Document {
             theme: Arc::new(crate::layouts::themes().remove(0)),
             slides: vec![],
             footer: Footer::default(),
+            repeat: false,
             media: BTreeMap::new(),
         }
     }
@@ -1102,6 +1105,7 @@ impl PartialEq for Document {
         self.width == o.width
             && self.height == o.height
             && self.footer == o.footer
+            && self.repeat == o.repeat
             && self.theme == o.theme
             && self.slides.len() == o.slides.len()
             && self.slides.iter().zip(&o.slides).all(|(a, b)| Arc::ptr_eq(a, b) || a == b)

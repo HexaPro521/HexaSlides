@@ -12,7 +12,7 @@ Files are saved as `.hexaslides` (older versions: `.hexa`; a zip with `document.
 Press F1 in the program for keyboard shortcuts.
 
 Objects, or single lines of a text, can come in, leave, draw attention and move along paths; slides
-change with 14 transitions. With Morph, objects that are on both slides glide from one place to
+change with 14 transitions. A show can run by itself and repeat until you stop it. With Morph, objects that are on both slides glide from one place to
 the other: duplicate a slide and rearrange the copy. Objects are matched by their text, picture or
 shape; names starting with `!!`, given in PowerPoint, count as well.
 

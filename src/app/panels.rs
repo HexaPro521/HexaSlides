@@ -206,6 +206,7 @@ impl App {
                 self.item(ui, "From this slide", "Shift+F5", true, PlayHere);
                 self.item(ui, "Presenter view in this window", "", true, Rehearse);
                 ui.separator();
+                ui.checkbox(&mut self.doc.repeat, "Repeat until Esc").on_hover_text("Starts again after the last slide. Slides move on by themselves if you set a time under Transition.");
                 if ui.checkbox(&mut self.settings.presenter, "Presenter view with two screens").changed() {
                     self.save_settings();
                 }

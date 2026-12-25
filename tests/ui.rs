@@ -347,6 +347,35 @@ fn slide_show() {
 }
 
 #[test]
+fn repeating_show() {
+    let mut h = app();
+    h.state_mut().doc = common::deck();
+    h.state_mut().doc.repeat = true;
+    for s in &mut h.state_mut().doc.slides {
+        let s = std::sync::Arc::make_mut(s);
+        s.anims.clear();
+        s.transition.auto = Some(0.1);
+    }
+    h.run_steps(3);
+    key(&mut h, Modifiers::NONE, Key::F5);
+    let first = h.state().show.as_ref().unwrap().cur;
+    let (mut left, mut back) = (false, false);
+    for _ in 0..3000 {
+        h.step();
+        let s = h.state().show.as_ref().unwrap();
+        assert!(!s.ended);
+        left |= s.cur != first;
+        back = left && s.cur == first;
+        if back {
+            break;
+        }
+    }
+    assert!(back, "the show does not start again");
+    key(&mut h, Modifiers::NONE, Key::Escape);
+    assert!(h.state().show.is_none());
+}
+
+#[test]
 fn presenter_view() {
     let mut h = app();
     h.state_mut().doc = common::deck();

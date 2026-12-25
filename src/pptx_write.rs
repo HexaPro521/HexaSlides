@@ -1128,6 +1128,11 @@ pub fn write(doc: &Document) -> Res<Vec<u8>> {
         emu(doc.height)
     );
     k.part("ppt/presentation.xml", &format!("{pml}.presentation.main+xml"), xml);
+    if doc.repeat {
+        pres.add("presProps", "presProps.xml");
+        let xml = format!(r#"{HEAD}<p:presentationPr {NS}><p:showPr loop="1"><p:present/></p:showPr></p:presentationPr>"#);
+        k.part("ppt/presProps.xml", &format!("{pml}.presProps+xml"), xml);
+    }
     k.rels("ppt/presentation.xml", &pres);
 
     let mut top = Rels::default();

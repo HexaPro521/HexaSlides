@@ -135,6 +135,10 @@ impl App {
         }
         match (s.cur + 1..self.doc.slides.len()).find(|i| !self.doc.slides[*i].hidden) {
             Some(n) => self.jump(n, 0, now, true),
+            None if self.doc.repeat => {
+                let first = (0..self.doc.slides.len()).find(|i| !self.doc.slides[*i].hidden).unwrap_or(s.cur);
+                self.jump(first, 0, now, true);
+            }
             None => s.ended = true,
         }
     }
