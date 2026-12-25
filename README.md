@@ -1,7 +1,7 @@
 # HexaSlides
 
 A presentation editor for Windows, Linux, macOS and the browser, written in Rust.
-The web version is at https://hexaslides.netlify.app.
+The web version is at https://hexapro521.github.io/HexaSlides/.
 
     cargo build --release          # target/release/hexaslides
     cargo test                     # set HEXA_OUT to an existing folder to keep the test pictures
@@ -45,7 +45,7 @@ interface tests with slides drawn in place, and `cargo run --release --example s
 The web version draws with the canvas of the browser (`render/web`) and shows it with WebGPU or
 WebGL. Files are opened and saved by the page itself and are never uploaded; unsaved work is kept in
 the browser. `bash packaging/web.sh` builds it into `target/site`, and
-`netlify deploy --prod --no-build --dir target/site --site hexaslides` publishes it.
+`..\release.ps1 HexaSlides -Site` publishes what `..\release.ps1 HexaSlides -For web` made.
 It has no second window for the presenter, and exports PDFs as pictures.
 
 To publish a version, create a draft release for its tag (`gh release create v1.0.1 --draft`),
