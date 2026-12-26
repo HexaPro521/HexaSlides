@@ -1,4 +1,5 @@
 //! Menus, toolbar, slide list, slide sorter, notes, status bar and dialogs.
+use super::Page;
 use super::widgets::{self, MARK, Named, glyph, icon, tool, tool_menu};
 #[cfg(not(target_arch = "wasm32"))]
 use super::After;
@@ -41,6 +42,9 @@ impl App {
     pub(super) fn panels(&mut self, ui: &mut Ui) {
         ui.add_enabled_ui(self.dialog.is_none(), |ui| {
             hexa_ui::strip(ui, &hexa_ui::SLIDES);
+            if hexa_ui::narrow(ui.ctx()) {
+                return self.phone(ui);
+            }
             egui::Panel::top("menu").show(ui, |ui| self.menu(ui));
             egui::Panel::top("tools").show(ui, |ui| self.toolbar(ui));
             let open = self.find.open;
@@ -77,6 +81,43 @@ impl App {
                 self.canvas(ui)
             });
         });
+    }
+
+    /// On a phone the slide stays in sight, and one other thing covers its lower part.
+    fn phone(&mut self, ui: &mut Ui) {
+        self.sorter = false;
+        egui::Panel::top("menu").show(ui, |ui| hexa_ui::swipe(ui, "menu", |ui| self.menu(ui)));
+        let open = self.find.open;
+        egui::Panel::top("find").show_collapsible(ui, &mut { open }, |ui| ui.add_enabled_ui(open, |ui| hexa_ui::swipe(ui, "find", |ui| self.find_bar(ui))));
+        egui::Panel::bottom("pages").show(ui, |ui| hexa_ui::pages(ui, &mut self.page, &[(Page::Slide, "Slide"), (Page::List, "All slides"), (Page::Format, "Format"), (Page::Notes, "Notes")]));
+        if self.page == Page::List {
+            let was = self.cur;
+            egui::CentralPanel::default().show(ui, |ui| self.slide_list(ui));
+            if self.cur != was {
+                self.page = Page::Slide;
+            }
+            return;
+        }
+        egui::Panel::bottom("tools").show(ui, |ui| hexa_ui::swipe(ui, "tools", |ui| self.toolbar(ui)));
+        if let Some((t, at)) = self.toast.clone() {
+            if ui.input(|i| i.time) - at < 5.0 {
+                egui::Panel::bottom("said").show(ui, |ui| ui.label(t));
+                ui.ctx().request_repaint_after_secs(1.0);
+            } else {
+                self.toast = None;
+            }
+        }
+        let half = ui.ctx().content_rect().height() * 0.4;
+        match self.page {
+            Page::Format => {
+                egui::Panel::bottom("sheet").exact_size(half).resizable(false).show(ui, |ui| self.inspector(ui));
+            }
+            Page::Notes => {
+                egui::Panel::bottom("sheet").exact_size(half).resizable(false).show(ui, |ui| self.notes(ui));
+            }
+            _ => {}
+        }
+        egui::CentralPanel::no_frame().show(ui, |ui| self.canvas(ui));
     }
 
     fn item(&mut self, ui: &mut Ui, name: &str, keys: &str, on: bool, c: Cmd) {
@@ -234,6 +275,14 @@ impl App {
             ui.spacing_mut().item_spacing.x = 3.0;
             let ctx = ui.ctx().clone();
             let mut run = None;
+            let narrow = hexa_ui::narrow(&ctx);
+            let present = |ui: &mut Ui| {
+                let b = hexa_ui::primary(ui, &hexa_ui::SLIDES, (glyph(icon::PLAY).size(12.0), "Present"));
+                b.on_hover_text("Present from this slide (Shift+F5). F5 starts at the beginning.").clicked()
+            };
+            if narrow && present(ui) {
+                run = Some(PlayHere);
+            }
             if tool(ui, icon::SAVE, "Save (Ctrl+S)", false, true) {
                 run = Some(Save);
             }
@@ -306,12 +355,13 @@ impl App {
                     run = Some(c);
                 }
             }
-            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                let b = hexa_ui::primary(ui, &hexa_ui::SLIDES, (glyph(icon::PLAY).size(12.0), "Present"));
-                if b.on_hover_text("Present from this slide (Shift+F5). F5 starts at the beginning.").clicked() {
-                    run = Some(PlayHere);
-                }
-            });
+            if !narrow {
+                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                    if present(ui) {
+                        run = Some(PlayHere);
+                    }
+                });
+            }
             if let Some(c) = run {
                 self.run(c, &ctx);
             }
@@ -671,7 +721,7 @@ impl App {
         // Rises a little while it fades in.
         let area = egui::Modal::default_area(id).anchor(egui::Align2::CENTER_CENTER, vec2(0.0, 16.0 * (1.0 - seen)));
         let r = egui::Modal::new(id).area(area).show(ctx, |ui| {
-            ui.set_max_width(480.0);
+            ui.set_max_width(hexa_ui::fit(ui.ctx(), 480.0));
             match &d {
                 Dialog::Unsaved(after) => {
                     ui.heading("Save your changes?");

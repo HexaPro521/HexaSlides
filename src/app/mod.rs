@@ -111,7 +111,20 @@ struct Snapshot {
     cur: usize,
 }
 
+/// What a phone shows.
+#[derive(Clone, Copy, PartialEq, Debug, Default)]
+pub enum Page {
+    #[default]
+    Slide,
+    List,
+    Format,
+    Notes,
+}
+
 pub struct App {
+    pub page: Page,
+    /// Fingers need larger handles.
+    fingers: bool,
     pub doc: Document,
     pub cur: usize,
     pub sel: Vec<Id>,
@@ -200,6 +213,8 @@ impl App {
         anim::set(ctx, settings.motion.unwrap_or_else(|| !anim::unwanted()));
         let doc = Document::starter();
         let mut app = Self {
+            page: Page::Slide,
+            fingers: false,
             cur: 0,
             sel: vec![],
             edit: None,
@@ -1246,6 +1261,14 @@ impl eframe::App for App {
             self.show_frame(ui);
             return;
         }
+        hexa_ui::follow_touch(&ctx);
+        self.fingers = hexa_ui::touched(&ctx);
+        // On a phone, Escape and the back button close what covers the slide.
+        if hexa_ui::narrow(&ctx) && self.page != Page::Slide && self.edit.is_none() && self.dialog.is_none() && !egui::Popup::is_any_open(&ctx) && ctx.input_mut(|i| i.consume_key(egui::Modifiers::NONE, Key::Escape)) {
+            self.page = Page::Slide;
+        }
+        #[cfg(target_arch = "wasm32")]
+        crate::web::can_go_back(self.dialog.is_some() || self.edit.is_some() || !self.sel.is_empty() || (hexa_ui::narrow(&ctx) && self.page != Page::Slide) || egui::Popup::is_any_open(&ctx));
         self.incoming_files(&ctx);
         self.shortcuts(&ctx);
         self.panels(ui);

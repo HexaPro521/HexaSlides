@@ -62,6 +62,28 @@ fn app_on(gpu: bool) -> H<'static> {
     h.run_steps(3);
     h
 }
+#[test]
+fn phone() {
+    use hexaslides::app::Page;
+    let mut h = app();
+    h.set_size(vec2(390.0, 800.0));
+    h.run_steps(4);
+    let look = |h: &mut H, name: &str| {
+        if std::env::var_os("HEXA_GPU").is_some() {
+            std::fs::create_dir_all("target/shots").unwrap();
+            h.render().unwrap().save(format!("target/shots/{name}.png")).unwrap();
+        }
+    };
+    look(&mut h, "phone");
+    for (name, page) in [("Format", Page::Format), ("Notes", Page::Notes), ("All slides", Page::List), ("Slide", Page::Slide)] {
+        h.get_all_by_label(name).last().unwrap().click();
+        h.run_steps(4);
+        assert_eq!(h.state().page, page);
+        look(&mut h, &format!("phone-{name}"));
+    }
+    let r = h.get_all_by_label_contains("Present").last().unwrap().rect();
+    assert!(r.right() <= 390.0 && r.left() >= 0.0);
+}
 /// An app showing one slide with the given elements.
 fn with(els: Vec<Element>) -> H<'static> {
     let mut h = app();

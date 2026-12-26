@@ -168,6 +168,12 @@ impl App {
         let mut map = self.map(rect);
 
         if resp.contains_pointer() && self.flight.is_none() {
+            if let Some(t) = ui.input(|i| i.multi_touch()) {
+                // Two fingers move and zoom the view.
+                self.zoom = Some(map.k);
+                self.pan += t.translation_delta;
+                map = self.map(rect);
+            }
             let (zoom, scroll, at) = ui.input(|i| (i.zoom_delta(), i.smooth_scroll_delta(), i.pointer.hover_pos()));
             if zoom != 1.0 {
                 if let Some(at) = at {
@@ -534,6 +540,10 @@ impl App {
             (p.interact_pos(), p.primary_pressed(), p.primary_down(), p.primary_released(), p.middle_down(), i.modifiers)
         });
         let Some(pos) = pos else { return };
+        if ui.input(|i| i.multi_touch()).is_some() {
+            self.drag = None;
+            return;
+        }
         let p = map.from(pos);
         let over = resp.contains_pointer();
         if over && middle && self.drag.is_none() {
@@ -600,7 +610,7 @@ impl App {
         if self.edit.is_some() || self.tool != Tool::Select {
             return None;
         }
-        let near = |q: Pos2| q.distance(pos) < 8.0;
+        let near = |q: Pos2| q.distance(pos) < if self.fingers { 18.0 } else { 8.0 };
         if let Some(q) = self.paths().iter().rev().find(|q| near(map.to(q.2))) {
             return Some(Handle::Path(q.0));
         }

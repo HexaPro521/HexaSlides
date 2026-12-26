@@ -150,6 +150,11 @@ pub async fn find_left() {
     }
 }
 
+/// Tells the Android app whether its back button has something to close here.
+pub fn can_go_back(on: bool) {
+    let _ = js_sys::Reflect::set(&js_sys::global(), &"hexaCanBack".into(), &on.into());
+}
+
 /// Starts HexaSlides in the page.
 pub fn run() {
     wasm_bindgen_futures::spawn_local(async {
