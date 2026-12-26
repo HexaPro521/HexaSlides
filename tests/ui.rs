@@ -369,6 +369,29 @@ fn slide_show() {
 }
 
 #[test]
+fn spotlight_darkens_the_rest() {
+    let mut h = app();
+    h.state_mut().doc = common::deck();
+    h.run_steps(3);
+    key(&mut h, Modifiers::NONE, Key::F5);
+    h.run_steps(90);
+    let light = |h: &mut H| {
+        let i = h.render().unwrap();
+        let at = |x: f32, y: f32| { let p = i.get_pixel((i.width() as f32 * x) as u32, (i.height() as f32 * y) as u32); p[0] as i32 + p[1] as i32 + p[2] as i32 };
+        (at(0.5, 0.5), at(0.03, 0.3))
+    };
+    h.hover_at(h.ctx.content_rect().center());
+    h.run_steps(2);
+    let before = light(&mut h);
+    key(&mut h, Modifiers::NONE, Key::S);
+    shot(&mut h, "show-spotlight");
+    let after = light(&mut h);
+    assert!((after.0 - before.0).abs() < 20 && after.1 * 2 < before.1, "{before:?} {after:?}");
+    key(&mut h, Modifiers::NONE, Key::S);
+    assert!((light(&mut h).1 - before.1).abs() < 20);
+}
+
+#[test]
 fn repeating_show() {
     let mut h = app();
     h.state_mut().doc = common::deck();

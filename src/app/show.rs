@@ -12,6 +12,8 @@ use std::sync::Arc;
 enum Marker {
     None,
     Laser,
+    /// Everything but a circle around the pointer is dark.
+    Spot,
     Pen,
 }
 
@@ -230,6 +232,7 @@ impl App {
                     Key::B => s.blank = if s.blank.is_some() { None } else { Some(Color32::BLACK) },
                     Key::W => s.blank = if s.blank.is_some() { None } else { Some(Color32::WHITE) },
                     Key::L => s.marker = if s.marker == Marker::Laser { Marker::None } else { Marker::Laser },
+                    Key::S => s.marker = if s.marker == Marker::Spot { Marker::None } else { Marker::Spot },
                     Key::D => s.marker = if s.marker == Marker::Pen { Marker::None } else { Marker::Pen },
                     Key::E => s.ink.clear(),
                     _ => {}
@@ -303,7 +306,7 @@ impl App {
         let Some(s) = &self.show else { return };
         // The pointer hides when it rests.
         let now = ctx.input(|i| i.time);
-        if s.marker == Marker::Laser || now - s.pointer_moved > 2.0 {
+        if matches!(s.marker, Marker::Laser | Marker::Spot) || now - s.pointer_moved > 2.0 {
             ctx.set_cursor_icon(egui::CursorIcon::None);
         } else {
             ctx.request_repaint_after(std::time::Duration::from_secs(2));
@@ -375,6 +378,25 @@ impl App {
                 Marker::Laser => {
                     ui.painter().circle_filled(p, 9.0, Color32::from_rgba_unmultiplied(255, 30, 30, 70));
                     ui.painter().circle_filled(p, 5.0, Color32::from_rgb(255, 40, 40));
+                }
+                Marker::Spot => {
+                    // A dark ring that reaches past the slide, with a soft inner edge.
+                    let inner = r.height() * 0.16;
+                    let mut ring = egui::Mesh::default();
+                    const N: u32 = 96;
+                    for i in 0..=N {
+                        let way = Vec2::angled(i as f32 / N as f32 * std::f32::consts::TAU);
+                        for (far, dark) in [(inner, 0), (inner * 1.06, 185), (inner + r.width() * 2.5, 185)] {
+                            ring.colored_vertex(p + way * far, Color32::from_black_alpha(dark));
+                        }
+                    }
+                    for i in 0..N {
+                        for a in [i * 3, i * 3 + 1] {
+                            ring.add_triangle(a, a + 1, a + 3);
+                            ring.add_triangle(a + 1, a + 4, a + 3);
+                        }
+                    }
+                    ui.painter().with_clip_rect(r).add(ring);
                 }
                 Marker::Pen => {
                     let ink = s.ink.entry(self.doc.slides[s.cur].id).or_default();
@@ -457,7 +479,7 @@ impl App {
                 }
                 let s = self.show.as_mut().unwrap();
                 ui.separator();
-                for (m, n) in [(Marker::Laser, "Laser (L)"), (Marker::Pen, "Pen (D)")] {
+                for (m, n) in [(Marker::Laser, "Laser (L)"), (Marker::Spot, "Spotlight (S)"), (Marker::Pen, "Pen (D)")] {
                     if ui.selectable_label(s.marker == m, n).clicked() {
                         s.marker = if s.marker == m { Marker::None } else { m };
                     }

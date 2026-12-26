@@ -16,6 +16,8 @@ change with 14 transitions. A show can run by itself and repeat until you stop i
 the other: duplicate a slide and rearrange the copy. Objects are matched by their text, picture or
 shape; names starting with `!!`, given in PowerPoint, count as well.
 
+While presenting: L is a laser pointer, S a spotlight, D a pen, B and W a black or white screen.
+
 The interface itself moves too, unless the system asks for less motion (Windows and browsers);
 **View > Animated interface** turns that on or off.
 
@@ -63,3 +65,8 @@ The icons outside Windows are from Phosphor (MIT license, `assets/Phosphor-LICEN
 They go to `Releases\HexaSlides\<version>` there, as `HexaSlides-<version>-<system>`, with their checksums.
 The look (colours, fonts, the gradient, icons) is shared too: change it in `Shared\hexa-ui`, then run
 `Shared\sync.ps1`, which updates the copy in `vendor/hexa-ui`.
+
+## Phones
+
+It works by touch on Android (the `.apk` of a release) and on iPhones and iPads (open the website and choose
+**Share > Add to Home Screen**).
