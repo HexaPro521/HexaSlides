@@ -1,7 +1,7 @@
 # HexaSlides
 
 HexaSlides is a presentation editor for Windows, Linux, macOS and the browser, written in Rust with egui/eframe.
-It is one of thirteen Hexa apps that look and work alike. `README.md` says what it can do.
+It is one of the Hexa apps, which look and work alike. `README.md` says what it can do.
 
 ## Code
 - `model.rs`: the document; lengths are in points, a 16:9 slide is 960 x 540. `storage.rs`: files, settings, recovery.
