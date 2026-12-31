@@ -264,6 +264,36 @@ fn typing_and_formatting() {
 }
 
 #[test]
+fn footnotes() {
+    let mut h = with(vec![]);
+    h.state_mut().tool = Tool::Text;
+    click(&mut h, 200.0, 200.0);
+    let keys = Modifiers::COMMAND | Modifiers::ALT;
+    typ(&mut h, "Water boils at 100");
+    key(&mut h, keys, Key::F);
+    // The note can be written right away.
+    typ(&mut h, "At sea level");
+    let get = |h: &H, i: usize| h.state().slide().elements[i].clone();
+    assert_eq!((get(&h, 0).plain(), get(&h, 1).plain()), ("Water boils at 1001".into(), "1 At sea level".into()));
+    let last = get(&h, 0).text(None).unwrap().paras[0].runs.last().unwrap().clone();
+    assert_eq!((last.text.as_str(), last.style.script), ("1", 1));
+    // Notes have no notes.
+    key(&mut h, keys, Key::F);
+    assert_eq!(get(&h, 1).plain(), "1 At sea level");
+    let (foot, tall) = (get(&h, 1).y + get(&h, 1).h, get(&h, 1).h);
+    key(&mut h, Modifiers::NONE, Key::Escape);
+    // A selected box gets it at its end, and the list grows upwards.
+    h.state_mut().sel = vec![get(&h, 0).id];
+    h.step();
+    key(&mut h, keys, Key::F);
+    typ(&mut h, "Second");
+    assert_eq!((get(&h, 0).plain(), get(&h, 1).plain()), ("Water boils at 10012".into(), "1 At sea level\n2 Second".into()));
+    let e = get(&h, 1);
+    assert!(near(e.y + e.h, foot) && e.h > tall * 1.4 && e.y + e.h < 540.0, "{} {} {}", e.y, e.h, foot);
+    shot(&mut h, "ui-footnotes");
+}
+
+#[test]
 fn copy_paste_shapes_and_slides() {
     let mut h = with(vec![rect(100.0, 100.0)]);
     click(&mut h, 150.0, 140.0);

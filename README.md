@@ -16,6 +16,8 @@ change with 14 transitions. A show can run by itself and repeat until you stop i
 the other: duplicate a slide and rearrange the copy. Objects are matched by their text, picture or
 shape; names starting with `!!`, given in PowerPoint, count as well.
 
+**Insert > Footnote** (Ctrl+Alt+F) puts a small number behind the text and starts the note at the foot of the slide.
+
 While presenting: L is a laser pointer, S a spotlight, D a pen, B and W a black or white screen.
 
 The interface itself moves too, unless the system asks for less motion (Windows and browsers);

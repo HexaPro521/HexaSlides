@@ -1068,6 +1068,8 @@ pub struct Footer {
     pub skip_title: bool,
 }
 
+/// The name of the box that holds the footnotes of a slide.
+pub const FOOTNOTES: &str = "Footnotes";
 /// Shown as the slide's number when rendered.
 pub const SLIDE_NUMBER: &str = "‹#›";
 

@@ -22,6 +22,7 @@ const SHORTCUTS: &[(&str, &str)] = &[
     ("Ctrl+B, I, U", "Bold, italic, underline"),
     ("Ctrl+Shift+. / ,", "Larger / smaller text"),
     ("Ctrl+. / Ctrl+,", "Superscript / subscript"),
+    ("Ctrl+Alt+F", "Footnote"),
     ("Ctrl+L, E, R, J", "Align text"),
     ("Ctrl+Shift+L", "Bullets"),
     ("Tab / Shift+Tab", "Indent list, next cell, next object"),
@@ -183,6 +184,7 @@ impl App {
                 self.item(ui, "Picture...", "", true, InsertImage);
                 self.item(ui, "Table", "", true, InsertTable);
                 self.item(ui, "Chart", "", true, InsertChart);
+                self.item(ui, "Footnote", "Ctrl+Alt+F", self.footnote_place().is_some(), Footnote);
                 if ui.button("Slide number").clicked() {
                     ui.close();
                     let (w, h) = (self.doc.width, self.doc.height);

@@ -1158,11 +1158,11 @@ impl App {
             match &e.kind {
                 Kind::Shape(s) if s.geom == Geom::Rect && s.fill == Fill::None && s.stroke.color.is_none() && e.placeholder.is_none() && !s.text.shrink => {
                     let Ok(l) = self.r.lay_shape(&self.doc, &s.text, s, e.w, e.h) else { continue };
-                    let (h, old, rot) = (l.height, e.h, e.rot);
+                    let (h, old, rot, up) = (l.height, e.h, e.rot, s.text.anchor == Anchor::Bottom);
                     if (h - old).abs() > 0.1 {
                         let e = self.slide_mut().el_mut(id).unwrap();
-                        // Rotation is around the centre, so move it to keep the top edge fixed.
-                        let (dx, dy) = rotate((0.0, (h - old) / 2.0), rot);
+                        // Rotation is around the centre, so move it to keep the top edge fixed, or the lower one.
+                        let (dx, dy) = rotate((0.0, (h - old) / if up { -2.0 } else { 2.0 }), rot);
                         e.x += dx;
                         e.y += dy - (h - old) / 2.0;
                         e.h = h;

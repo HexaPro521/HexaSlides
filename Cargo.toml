@@ -1,6 +1,6 @@
 [package]
 name = "hexaslides"
-version = "1.5.0"
+version = "1.6.0"
 edition = "2024"
 license = "0BSD"
 description = "A presentation editor for Windows, Linux and macOS"

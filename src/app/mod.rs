@@ -77,7 +77,7 @@ pub enum Cmd {
     CopyStyle, PasteStyle,
     ZoomIn, ZoomOut, ZoomFit, Zoom100,
     PlayStart, PlayHere, Rehearse, Sorter, Shortcuts, About,
-    InsertImage, InsertTable, InsertChart,
+    InsertImage, InsertTable, InsertChart, Footnote,
 }
 
 struct Thumb {
@@ -1117,12 +1117,56 @@ impl App {
                 }
             }
             InsertTable => self.insert_table(3, 3),
+            Footnote => self.footnote(),
             InsertChart => self.insert_chart(ChartKind::Column),
         }
     }
     pub fn insert_table(&mut self, rows: usize, cols: usize) {
         let (w, h) = (self.doc.width * 0.7, rows as f32 * 34.0);
         self.add_content(Kind::Table(Table::new(rows, cols, w, h)), w, h);
+    }
+    /// The text that a footnote would belong to, and the place in it.
+    pub fn footnote_place(&self) -> Option<(Id, Option<(usize, usize)>, Pos)> {
+        if let Some(e) = &self.edit {
+            return (self.el(e.id)?.name != FOOTNOTES).then_some((e.id, e.cell, e.range().1));
+        }
+        let mut sel = self.selected();
+        let e = sel.next().filter(|e| e.name != FOOTNOTES && !e.locked)?;
+        let b = e.text(None).filter(|b| !b.is_empty() && sel.next().is_none())?;
+        Some((e.id, None, textedit::end(b)))
+    }
+    /// Puts a small number behind the text and starts the note with that number at the foot of the slide.
+    fn footnote(&mut self) {
+        let Some((id, cell, at)) = self.footnote_place() else { return };
+        let (w, h, tall) = (self.doc.width, self.doc.height, self.doc.height / 540.0);
+        let small = TextStyle { size: (12.0 * tall * 2.0).round() / 2.0, ..Default::default() };
+        let raised = TextStyle { script: 1, ..small.clone() };
+        let slide = self.slide_mut();
+        let list = slide.elements.iter().find(|e| e.name == FOOTNOTES).map(|e| e.id).unwrap_or_else(|| {
+            let mut e = Element::text_box("", small.clone(), w * 0.05, h - 58.0 * tall, w * 0.75, 20.0 * tall);
+            // It stands on its lower edge and grows upwards.
+            if let Some(b) = e.text_mut(None) { b.anchor = Anchor::Bottom }
+            e.name = FOOTNOTES.into();
+            slide.elements.push(e);
+            slide.elements.last().unwrap().id
+        });
+        let Some(b) = slide.el_mut(list).and_then(|e| e.text_mut(None)) else { return };
+        let number = |p: &Para| p.text().chars().take_while(char::is_ascii_digit).collect::<String>().parse::<usize>().unwrap_or(0);
+        let n = b.paras.iter().map(number).max().unwrap_or(0) + 1;
+        let mut end = textedit::end(b);
+        if !b.is_empty() {
+            end = textedit::insert(b, end, "\n", &small);
+        }
+        end = textedit::insert(b, end, &n.to_string(), &raised);
+        textedit::insert(b, end, " ", &small);
+        if let Some(b) = slide.el_mut(id).and_then(|e| e.text_mut(cell)) {
+            let style = TextStyle { script: 1, ..textedit::style_at(b, at) };
+            textedit::insert(b, at, &n.to_string(), &style);
+        }
+        self.sel = vec![id];
+        self.fit_text();
+        self.begin_edit(list, None, None);
+        self.fit_text();
     }
     pub fn insert_chart(&mut self, kind: ChartKind) {
         let (w, h) = (self.doc.width * 0.55, self.doc.height * 0.6);
@@ -1147,7 +1191,7 @@ impl App {
         }
         // Shift variants come first because plain ones also match with Shift held.
         let global = [
-            (CS, Key::S, SaveAs), (C, Key::S, Save), (C, Key::N, New), (C, Key::O, Open), (CS, Key::E, ExportPdf),
+            (CA, Key::F, Footnote), (CS, Key::S, SaveAs), (C, Key::S, Save), (C, Key::N, New), (C, Key::O, Open), (CS, Key::E, ExportPdf),
             (C, Key::F, Find), (C, Key::H, Find), (C, Key::M, NewSlide), (C, Key::Q, Quit),
             (Modifiers::SHIFT, Key::F5, PlayHere), (N, Key::F5, PlayStart), (N, Key::F1, Shortcuts),
             (C, Key::Plus, ZoomIn), (C, Key::Equals, ZoomIn), (C, Key::Minus, ZoomOut), (C, Key::Num0, ZoomFit), (C, Key::Num1, Zoom100),
