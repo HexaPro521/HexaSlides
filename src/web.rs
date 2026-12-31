@@ -155,19 +155,32 @@ pub fn can_go_back(on: bool) {
     let _ = js_sys::Reflect::set(&js_sys::global(), &"hexaCanBack".into(), &on.into());
 }
 
+/// Whether the browser draws with WebGPU. If not, eframe draws with `glow`: wgpu's own WebGL
+/// drawing stays empty in Safari on the iPhone simulator.
+async fn webgpu() -> bool {
+    let get = |o: &JsValue, k: &str| js_sys::Reflect::get(o, &k.into()).ok().filter(|v| v.is_truthy());
+    let Some(gpu) = get(&js_sys::global(), "navigator").and_then(|n| get(&n, "gpu")) else { return false };
+    let Some(ask) = get(&gpu, "requestAdapter").and_then(|f| f.dyn_into::<js_sys::Function>().ok()) else { return false };
+    let Some(asked) = ask.call0(&gpu).ok().and_then(|p| p.dyn_into::<js_sys::Promise>().ok()) else { return false };
+    wasm_bindgen_futures::JsFuture::from(asked).await.is_ok_and(|a| a.is_truthy())
+}
+
 /// Starts HexaSlides in the page.
 pub fn run() {
     wasm_bindgen_futures::spawn_local(async {
         find_left().await;
         let Some(canvas) = web_sys::window().and_then(|w| w.document()).and_then(|d| d.get_element_by_id("app")) else { return };
         let runner = eframe::WebRunner::new();
+        let options = eframe::WebOptions { renderer: if webgpu().await { eframe::Renderer::Wgpu } else { eframe::Renderer::Glow }, ..Default::default() };
         let start = runner.start(
             canvas.unchecked_into(),
-            eframe::WebOptions::default(),
+            options,
             Box::new(|cc| {
                 let mut app = crate::app::App::new(&cc.egui_ctx, true, None)?;
                 if let Some(s) = &cc.wgpu_render_state {
                     app.share(s, true);
+                } else {
+                    app.graphics = "WebGL, slides copied".into();
                 }
                 Ok(Box::new(app))
             }),

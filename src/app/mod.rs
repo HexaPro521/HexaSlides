@@ -1321,7 +1321,7 @@ impl eframe::App for App {
         self.window_title(&ctx);
         self.autosave(&ctx);
     }
-    fn on_exit(&mut self) {
+    fn on_exit(&mut self, #[cfg(target_arch = "wasm32")] _: Option<&eframe::glow::Context>) {
         self.save_settings();
         // The system can end the program without asking, for example when it shuts down.
         match self.recovery.take() {
